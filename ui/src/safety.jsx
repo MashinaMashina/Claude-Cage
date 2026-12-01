@@ -42,6 +42,15 @@ const diagnostics = [
   },
 ];
 
+function localizeEvidence(check, tr) {
+  const message = check.evidence_message;
+  if (!message?.key || !Array.isArray(message.args) || tr(message.key) === message.key) {
+    return localizeBackendMessage(check.evidence, tr);
+  }
+  const args = message.args.map(value => localizeBackendMessage(value, tr));
+  return tr(message.key, ...args);
+}
+
 export function SafetyPanel({
   status,
   onClose,
@@ -106,7 +115,7 @@ export function SafetyPanel({
       footer={
         <>
           <span className="save-note">
-            {busy ? status.job.message : tr("外网关闭时，离线终端和文件仍可使用")}
+            {busy ? localizeBackendMessage(status.job.message, tr) : tr("外网关闭时，离线终端和文件仍可使用")}
           </span>
           {(online || network.mode === "checking") && (
             <button onClick={pause}>
@@ -203,7 +212,7 @@ export function SafetyPanel({
                     >
                       <summary>
                         <Icon size={16} />
-                        <strong>{check.title}</strong>
+                        <strong>{tr(check.title)}</strong>
                         <span>
                           {check.state === "passed"
                             ? tr("通过")
@@ -216,9 +225,9 @@ export function SafetyPanel({
                         <ChevronDown size={14} />
                       </summary>
                       <div>
-                        <p>{check.evidence}</p>
+                        <p>{localizeEvidence(check, tr)}</p>
                         {check.state !== "passed" && check.remedy && (
-                          <p className="check-remedy">{check.remedy}</p>
+                          <p className="check-remedy">{localizeBackendMessage(check.remedy, tr)}</p>
                         )}
                       </div>
                     </details>
@@ -240,8 +249,8 @@ export function SafetyPanel({
                 <p key={check.id}>
                   <CircleHelp size={15} />
                   <span>
-                    <strong>{check.title}：</strong>
-                    {check.evidence}
+                    <strong>{tr(check.title)}:</strong>{" "}
+                    {localizeEvidence(check, tr)}
                   </span>
                 </p>
               ))}

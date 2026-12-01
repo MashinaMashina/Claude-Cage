@@ -7,6 +7,7 @@ export const defaultLanguage = "zh-CN";
 export const systemLanguage = "system";
 
 const catalogs = import.meta.glob("./locales/*.json", { import: "default" });
+const desktopCatalogs = import.meta.glob("../../internal/uilocale/*-desktop.json", { import: "default" });
 const listeners = new Set();
 let state = { language: systemLanguage, active: defaultLanguage };
 
@@ -27,7 +28,10 @@ export async function prepareInterfaceLanguage(active) {
   if (active === defaultLanguage) return {};
   const load = catalogs[`./locales/${active}.json`];
   if (!load) throw new Error(translate("请选择支持的界面语言。"));
-  return load();
+  const loadDesktop = desktopCatalogs[`../../internal/uilocale/${active}-desktop.json`];
+  if (!loadDesktop) return load();
+  const [catalog, desktopMessages] = await Promise.all([load(), loadDesktop()]);
+  return { ...catalog, ...desktopMessages };
 }
 
 export async function applyInterfaceLanguage(preference, catalog) {

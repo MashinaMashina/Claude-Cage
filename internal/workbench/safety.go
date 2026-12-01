@@ -288,12 +288,28 @@ func (s *Server) safetyExport(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"policy": report.Policy, "created_at": report.CreatedAt, "checks": report.Checks, "scope": "采样与运行时策略检查；不代表平台账号资格或完整隔离审计"})
 }
 
+func boundaryProbeTargets() map[string]any {
+	return map[string]any{
+		"management_host": "192.168.5.2",
+		"metadata_host":   "169.254.169.254",
+		"metadata_port":   80,
+		"dns_host":        "1.1.1.1",
+		"dns_port":        53,
+		"dot_port":        853,
+	}
+}
+
 // The probe runs in Linux, while its files are created on the host. Use the
 // same guest path mapping as the VM's mounts for both sides of the boundary.
 func boundaryProbeInput(port int, nonce, privateFile, sharedFile, challenge string) map[string]any {
-	return map[string]any{"stage": "boundary", "control_port": port, "nonce": nonce,
-		"management_host": "192.168.5.2",
-		"private_file":    guestPath(privateFile), "shared_file": guestPath(sharedFile), "challenge": challenge}
+	input := boundaryProbeTargets()
+	input["stage"] = "boundary"
+	input["control_port"] = port
+	input["nonce"] = nonce
+	input["private_file"] = guestPath(privateFile)
+	input["shared_file"] = guestPath(sharedFile)
+	input["challenge"] = challenge
+	return input
 }
 
 func filesystemBoundaryVerified(layout bool, boundary guestObservation, data, challenge string) bool {
@@ -483,41 +499,68 @@ func guestProxyEndpoint(cfg cage.Config, managementHost string) (string, int) {
 	return host, port
 }
 
-// Missing observations stay unknown; confirmed means a connection succeeded.
+type boundaryEvidence struct {
+	text     string
+	messages []cage.SafetyMessage
+}
+
+func formatBoundaryEvidence(key, format string, args ...any) boundaryEvidence {
+	values := make([]string, len(args))
+	for i, arg := range args {
+		values[i] = fmt.Sprint(arg)
+	}
+	return boundaryEvidence{
+		text:     fmt.Sprintf(format, args...),
+		messages: []cage.SafetyMessage{{Key: key, Args: values}},
+	}
+}
+
 func hostReachIssue(v guestObservation, proxyExpected bool) (issue string, confirmed bool) {
+	evidence, confirmed := hostReachEvidence(v, proxyExpected, boundaryProbeTargets()["metadata_host"].(string))
+	return evidence.text, confirmed
+}
+
+// Missing observations stay unknown; confirmed means a connection succeeded.
+func hostReachEvidence(v guestObservation, proxyExpected bool, metadataHost string) (evidence boundaryEvidence, confirmed bool) {
 	switch {
 	case v.LinkLocalConnected != nil && *v.LinkLocalConnected:
-		return "客机直接连通了链路本地元数据地址（169.254.169.254）", true
+		return formatBoundaryEvidence("safety.metadata.connected", "客机直接连通了链路本地元数据地址（%s）", metadataHost), true
 	case v.ProxyEndpointConnected != nil && *v.ProxyEndpointConnected:
-		return "客机绕过环境外网络层直接连通了用户代理端口", true
+		return boundaryEvidence{text: "客机绕过环境外网络层直接连通了用户代理端口"}, true
 	case v.LinkLocalConnected == nil:
-		return "未读到链路本地元数据地址的直连结果", false
+		return boundaryEvidence{text: "未读到链路本地元数据地址的直连结果"}, false
 	case proxyExpected && v.ProxyEndpointConnected == nil:
-		return "未读到用户代理端口的直连结果", false
+		return boundaryEvidence{text: "未读到用户代理端口的直连结果"}, false
 	}
-	return "", false
+	return boundaryEvidence{}, false
 }
 
 // dnsBypassIssue reports a way around the encrypted DNS path. confirmed is
 // true when the guest actually reached a resolver outside the environment.
 func dnsBypassIssue(v guestObservation) (issue string, confirmed bool) {
+	targets := boundaryProbeTargets()
+	evidence, confirmed := dnsBypassEvidence(v, targets["dns_port"].(int), targets["dot_port"].(int))
+	return evidence.text, confirmed
+}
+
+func dnsBypassEvidence(v guestObservation, dnsPort, dotPort int) (evidence boundaryEvidence, confirmed bool) {
 	switch {
 	case v.DNSTCPConnected != nil && *v.DNSTCPConnected:
-		return "客机直接连通了公共 DNS 的 TCP/53", true
+		return formatBoundaryEvidence("safety.dns.tcp_connected", "客机直接连通了公共 DNS 的 TCP/%d", dnsPort), true
 	case v.DoTConnected != nil && *v.DoTConnected:
-		return "客机直接连通了公共 DNS 的 DoT/853", true
+		return formatBoundaryEvidence("safety.dns.dot_connected", "客机直接连通了公共 DNS 的 DoT/%d", dotPort), true
 	case !v.DNSUDPAttempted:
-		return "客机的 UDP/53 直连探针没有发出", false
+		return formatBoundaryEvidence("safety.dns.udp_not_attempted", "客机的 UDP/%d 直连探针没有发出", dnsPort), false
 	case v.DNSTCPConnected == nil || v.DoTConnected == nil:
-		return "未读到公共 DNS 的 TCP/53 或 DoT/853 直连结果", false
+		return formatBoundaryEvidence("safety.dns.direct_result_missing", "未读到公共 DNS 的 TCP/%d 或 DoT/%d 直连结果", dnsPort, dotPort), false
 	case v.Resolvers.Count == nil || *v.Resolvers.Count < 0 || v.Resolvers.Confined == nil:
-		return "未能读取客机的解析器配置", false
+		return boundaryEvidence{text: "未能读取客机的解析器配置"}, false
 	case *v.Resolvers.Count == 0:
-		return "客机没有配置任何解析器", false
+		return boundaryEvidence{text: "客机没有配置任何解析器"}, false
 	case !*v.Resolvers.Confined:
-		return "客机解析器指向环境外的地址，查询可能绕过加密 DNS", true
+		return boundaryEvidence{text: "客机解析器指向环境外的地址，查询可能绕过加密 DNS"}, true
 	}
-	return "", false
+	return boundaryEvidence{}, false
 }
 
 func (s *Server) ipv6PolicyVerified(v guestObservation, before, after cage.GateStatus, networkLayout bool) bool {
@@ -784,11 +827,16 @@ func (s *Server) runSafetyCheck() (returned error) {
 	for _, item := range [][2]string{{"egress_policy", "环境外出站约束"}, {"proxy_transport", "终端检测通道"}, {"dns_transport", "DNS 与解析约束"}, {"guest_settings", "系统时区与语言"}, {"browser_settings", "浏览器时区与语言"}, {"filesystem_boundary", "共享文件与宿主私有目录"}, {"management_boundary", "宿主管理接口"}, {"fail_closed", "代理故障关闭"}, {"udp_policy", "UDP 出站约束"}, {"ipv6_policy", "IPv6 出站约束"}, {"exit_consistency", "出口符合已保存规则"}} {
 		report.Checks = append(report.Checks, cage.SafetyCheck{ID: item[0], Title: item[1], Critical: true, State: cage.CheckUnknown, Evidence: "尚未取得证据", Remedy: "完成检测后查看结果；未知项目不会自动通过", CheckedAt: report.CreatedAt})
 	}
-	set := func(id string, result cage.CheckState, evidence, remedy string) {
+	set := func(id string, result cage.CheckState, evidence, remedy string, messages ...cage.SafetyMessage) {
+		var message *cage.SafetyMessage
+		if len(messages) > 0 {
+			message = &messages[0]
+		}
 		for i := range report.Checks {
 			if report.Checks[i].ID == id {
 				report.Checks[i].State = result
 				report.Checks[i].Evidence = evidence
+				report.Checks[i].EvidenceMessage = message
 				report.Checks[i].Remedy = remedy
 				report.Checks[i].CheckedAt = time.Now()
 			}
@@ -857,25 +905,25 @@ func (s *Server) runSafetyCheck() (returned error) {
 		if after.PolicyVerified && networkLayout && after.Configuration == cfg.Fingerprint() && !boundary.PublicConnected && after.Counters.TCPDenied > state.Counters.TCPDenied {
 			set("egress_policy", cage.CheckPassed, "运行中策略检查符合预期；未配置额外网卡；检查期间的公网 TCP 请求被 环境外网络层拒绝", "")
 		}
-		hostReach, hostReachConfirmed := hostReachIssue(boundary, boundaryInput["proxy_port"] != nil)
-		if hostReach == "" && !boundary.ManagementConnected && after.Counters.PrivateDenied > state.Counters.PrivateDenied && s.managementRequiresSession(ctx) {
+		hostReach, hostReachConfirmed := hostReachEvidence(boundary, boundaryInput["proxy_port"] != nil, boundaryInput["metadata_host"].(string))
+		if hostReach.text == "" && !boundary.ManagementConnected && after.Counters.PrivateDenied > state.Counters.PrivateDenied && s.managementRequiresSession(ctx) {
 			evidence := "guest 到宿主管理端口的连接被拒绝；本机接口无会话访问被拒绝；链路本地元数据地址的直连探针未连通"
 			if boundaryInput["proxy_port"] != nil {
 				evidence += "；用户代理端口的直连探针未连通"
 			}
 			set("management_boundary", cage.CheckPassed, evidence, "")
 		} else {
-			result, evidence := cage.CheckUnknown, "管理接口拒绝访问的证据不完整"
+			result, evidence := cage.CheckUnknown, boundaryEvidence{text: "管理接口拒绝访问的证据不完整"}
 			if boundary.ManagementConnected {
 				result = cage.CheckFailed
 			}
-			if hostReach != "" {
+			if hostReach.text != "" {
 				evidence = hostReach
 				if hostReachConfirmed {
 					result = cage.CheckFailed
 				}
 			}
-			set("management_boundary", result, evidence, "停止环境并重新启动；不要开放宿主控制端口")
+			set("management_boundary", result, evidence.text, "停止环境并重新启动；不要开放宿主控制端口", evidence.messages...)
 		}
 		if boundary.UDPAttempted && after.Counters.UDPDenied > state.Counters.UDPDenied && after.PolicyVerified {
 			set("udp_policy", cage.CheckPassed, "客机 UDP 探针已发起，环境外网络层记录了拒绝；无响应本身不作为通过依据", "")
@@ -883,7 +931,13 @@ func (s *Server) runSafetyCheck() (returned error) {
 		ipv6Verified := s.ipv6PolicyVerified(boundary, state, after, networkLayout)
 		if ipv6Verified {
 			evidence := fmt.Sprintf("客机公网 IPv6 策略为拒绝；连接采样未建立，路由或拒绝记录与策略一致。当前版本验证 IPv4 出口；客机全局 IPv6 地址 %d 个、默认路由 %d 条", *boundary.IPv6GlobalAddresses, boundary.IPv6DefaultRoutes)
-			set("ipv6_policy", cage.CheckPassed, evidence, "")
+			set("ipv6_policy", cage.CheckPassed, evidence, "", cage.SafetyMessage{
+				Key: "safety.ipv6.policy_verified",
+				Args: []string{
+					strconv.Itoa(*boundary.IPv6GlobalAddresses),
+					strconv.Itoa(boundary.IPv6DefaultRoutes),
+				},
+			})
 		} else {
 			set("ipv6_policy", cage.CheckUnknown, "未能确认客机全局 IPv6 地址为零，或 IPv6 路由与拒绝证据不完整", "保持外网关闭。确认客机 IPv6 配置后重新检测")
 		}
@@ -904,30 +958,41 @@ func (s *Server) runSafetyCheck() (returned error) {
 		set("proxy_transport", cage.CheckPassed, "终端请求经过 环境网络层的固定检测通道，并由指定代理完成 HTTPS 出口查询；未放开任意网站", "")
 	} else {
 		evidence := fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d），尚不能确认代理连接可用", network.Egress.Status)
+		status := strconv.Itoa(network.Egress.Status)
+		messages := []cage.SafetyMessage{{Key: "safety.proxy.query_failed", Args: []string{status}}}
 		if detail := diagnosticFailureDetail(network.Egress); detail != "" {
 			evidence = fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d，%s），尚不能确认代理连接可用", network.Egress.Status, detail)
+			messages[0] = cage.SafetyMessage{Key: "safety.proxy.query_failed_with_detail", Args: []string{status, detail}}
 		}
 		if network.Egress.Status == 0 {
 			evidence = "环境没有收到代理出口查询的结果，尚不能确认代理连接可用"
+			messages = nil
 		}
 		if networkErr != nil {
 			evidence = usererror.Display("读取代理检测结果", networkErr, "请确认环境仍在运行。").Error()
+			messages = nil
 		}
-		set("proxy_transport", cage.CheckUnknown, evidence, "在网络与代理设置中确认节点已应用并能连接；再重新检测")
+		set("proxy_transport", cage.CheckUnknown, evidence, "在网络与代理设置中确认节点已应用并能连接；再重新检测", messages...)
 	}
-	dnsBypass, dnsBypassConfirmed := dnsBypassIssue(boundary)
-	dnsConstrained := boundaryErr == nil && !boundary.PublicDNSAnswered && after.Counters.DNSDenied > state.Counters.DNSDenied && dnsBypass == ""
+	dnsPort, dotPort := boundaryInput["dns_port"].(int), boundaryInput["dot_port"].(int)
+	dnsBypass, dnsBypassConfirmed := dnsBypassEvidence(boundary, dnsPort, dotPort)
+	dnsConstrained := boundaryErr == nil && !boundary.PublicDNSAnswered && after.Counters.DNSDenied > state.Counters.DNSDenied && dnsBypass.text == ""
 	if networkErr == nil && dnsConstrained && network.DNS.Status == 200 && normalState.Counters.ProbeDNS > after.Counters.ProbeDNS {
-		set("dns_transport", cage.CheckPassed, "检查期间公共解析被拒绝；固定 DNS 查询经指定 DoH 与代理完成；客机解析器仅指向环境内地址，到公共 DNS 的 UDP/53、TCP/53 与 DoT/853 直连均未绕过网关", "")
+		evidence := formatBoundaryEvidence(
+			"safety.dns.policy_verified",
+			"检查期间公共解析被拒绝；固定 DNS 查询经指定 DoH 与代理完成；客机解析器仅指向环境内地址，到公共 DNS 的 UDP/%[1]d、TCP/%[1]d 与 DoT/%[2]d 直连均未绕过网关",
+			dnsPort, dotPort,
+		)
+		set("dns_transport", cage.CheckPassed, evidence.text, "", evidence.messages...)
 	} else {
-		result, evidence := cage.CheckUnknown, "公共解析拒绝记录或加密 DNS 查询证据不完整"
-		if boundaryErr == nil && dnsBypass != "" {
+		result, evidence := cage.CheckUnknown, boundaryEvidence{text: "公共解析拒绝记录或加密 DNS 查询证据不完整"}
+		if boundaryErr == nil && dnsBypass.text != "" {
 			evidence = dnsBypass
 			if dnsBypassConfirmed {
 				result = cage.CheckFailed
 			}
 		}
-		set("dns_transport", result, evidence, "检查 DNS 配置、代理连通性与环境组件")
+		set("dns_transport", result, evidence.text, "检查 DNS 配置、代理连通性与环境组件", evidence.messages...)
 	}
 	s.setMessage("正在读取隔离浏览器的实际配置…")
 	browser, browserErr := s.browserExitObservation(ctx, cfg)

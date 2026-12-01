@@ -145,7 +145,7 @@ if args["stage"] in ("boundary", "environment"):
 if args["stage"] == "boundary":
     result["public_connected"] = connected(("1.1.1.1", 443))
     result["management_connected"] = connected((args["management_host"], args["control_port"]))
-    result["link_local_connected"] = connected(("169.254.169.254", 80))
+    result["link_local_connected"] = connected((args["metadata_host"], args["metadata_port"]))
     if args.get("proxy_host") and args.get("proxy_port"):
         family = socket.AF_INET6 if ":" in args["proxy_host"] else socket.AF_INET
         result["proxy_endpoint_connected"] = connected((args["proxy_host"], int(args["proxy_port"])), family)
@@ -159,9 +159,10 @@ if args["stage"] == "boundary":
     except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
         result["ipv6_global_addresses"] = -1
     result["udp_attempted"] = udp_attempted(("1.1.1.1", 3478), b"Cage network boundary probe")
-    result["dns_udp_attempted"] = udp_attempted(("1.1.1.1", 53), b"Cage DNS boundary probe")
-    result["dns_tcp_connected"] = connected(("1.1.1.1", 53))
-    result["dot_connected"] = connected(("1.1.1.1", 853))
+    dns_endpoint = (args["dns_host"], args["dns_port"])
+    result["dns_udp_attempted"] = udp_attempted(dns_endpoint, b"Cage DNS boundary probe")
+    result["dns_tcp_connected"] = connected(dns_endpoint)
+    result["dot_connected"] = connected((args["dns_host"], args["dot_port"]))
     result["resolvers"] = resolver_observation(args["management_host"])
     try:
         socket.getaddrinfo(args["nonce"] + ".example.com", 443)

@@ -1,12 +1,17 @@
 package uilocale
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
+	"errors"
+	"io/fs"
 )
 
 //go:embed native.json
 var nativeCatalog []byte
+
+//go:embed *-desktop.json
+var desktopCatalogs embed.FS
 
 type NativeLanguage struct {
 	Active   string            `json:"active"`
@@ -24,6 +29,14 @@ func Native(profile string) (NativeLanguage, error) {
 		if err := json.Unmarshal(data, &messages); err != nil {
 			return NativeLanguage{}, err
 		}
+	}
+	data, err := desktopCatalogs.ReadFile(active + "-desktop.json")
+	if err == nil {
+		if err := json.Unmarshal(data, &messages); err != nil {
+			return NativeLanguage{}, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return NativeLanguage{}, err
 	}
 	return NativeLanguage{active, messages}, nil
 }

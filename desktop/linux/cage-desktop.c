@@ -1423,7 +1423,7 @@ static void bootstrapped(JsonObject *object, const GError *error, gpointer data)
     const char *status = text_member(object, "status");
     app.needs_update = strcmp(status, "ready") != 0;
     if (!strcmp(status, "upgrade_pending")) {
-        gtk_label_set_text(GTK_LABEL(app.status), text_member(object, "message"));
+        gtk_label_set_text(GTK_LABEL(app.status), ui_text(text_member(object, "message")));
         gtk_widget_show(app.existing); gtk_widget_show(app.complete);
         return;
     }

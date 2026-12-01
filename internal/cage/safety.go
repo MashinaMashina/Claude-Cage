@@ -24,13 +24,19 @@ const (
 )
 
 type SafetyCheck struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	State     CheckState `json:"state"`
-	Critical  bool       `json:"critical"`
-	Evidence  string     `json:"evidence"`
-	Remedy    string     `json:"remedy,omitempty"`
-	CheckedAt time.Time  `json:"checked_at"`
+	ID              string         `json:"id"`
+	Title           string         `json:"title"`
+	State           CheckState     `json:"state"`
+	Critical        bool           `json:"critical"`
+	Evidence        string         `json:"evidence"`
+	EvidenceMessage *SafetyMessage `json:"evidence_message,omitempty"`
+	Remedy          string         `json:"remedy,omitempty"`
+	CheckedAt       time.Time      `json:"checked_at"`
+}
+
+type SafetyMessage struct {
+	Key  string   `json:"key"`
+	Args []string `json:"args"`
 }
 
 type SafetyReport struct {
