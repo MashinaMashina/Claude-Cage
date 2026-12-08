@@ -17,6 +17,7 @@ let stored={enabled:true,available:true,cutoff:0,sources:{default:"默认配置�
 let fail=false;
 const operations=[];
 const {browser,page,errors}=await createWorkbench({beforeNavigate:async page=>{
+  await page.clock.install();
   await page.route("**/api/token-usage",route=>{
     const body=route.request().postDataJSON();
     if(body){
@@ -137,6 +138,19 @@ try {
   fail=false;
   await main.getByRole("button",{name:"重试",exact:true}).click();
   await main.getByRole("alert").waitFor({state:"hidden"});
+  const dailyCurve=main.getByRole("group",{name:"每日全部 Token曲线",exact:true});
+  const curvePoint=dailyCurve.getByRole("img",{name:/^2026-11-16，/});
+  const guide=dailyCurve.locator(".token-curve-guide");
+  const caption=main.locator(".token-chart-caption");
+  await curvePoint.hover();
+  await guide.waitFor({state:"attached"});
+  assert.match(await caption.textContent(),/^2026-11-16，/);
+  stored.snapshot.days=rows.filter(row=>row.date!==dayRow.date);
+  await page.clock.fastForward(15000);
+  await curvePoint.waitFor({state:"hidden"});
+  assert.ok(await dailyCurve.isVisible(),"the curve must survive a refresh that removes the hovered point");
+  assert.equal(await guide.count(),0);
+  assert.equal(await caption.textContent(),"无记录的日期留空；周用量汇总该周已有记录。");
   await main.getByRole("button",{name:"清除统计",exact:true}).click();
   await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
   assert.equal(operations.filter(op=>op.action==="clear").length,0);
@@ -146,5 +160,5 @@ try {
   assert.equal(operations.filter(op=>op.action==="clear").length,1);
   assert.equal(await totals.locator("dd").first().textContent(),"0");
   assert.deepEqual(errors,[]);
-  console.log("PASS: heatmap and curves, entrypoint distribution and filtering, matching request totals, model filter, inline keyboard selection, day navigation, 375px/200% layout, pause persistence, retry, clear/cancel and empty state.");
+  console.log("PASS: heatmap and curves, entrypoint distribution and filtering, matching request totals, model filter, inline keyboard selection, day navigation, 375px/200% layout, pause persistence, retry, removal of a hovered point on refresh, clear/cancel and empty state.");
 }finally{await browser.close();}

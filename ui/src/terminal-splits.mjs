@@ -25,6 +25,12 @@ export function reconcileSplits(groups, paneIds) {
   return keepGroups(groups, id => paneIds.has(id));
 }
 
+// Drop panes that a host catalog says no longer exist. A group that ends up
+// with a single pane collapses back to that pane and disappears.
+export function removeTerminalPanes(groups, paneIds) {
+  return keepGroups(groups, id => !paneIds.has(id));
+}
+
 export function splitTerminal(groups, target, pane, side, id) {
   if (target === pane) return groups;
   const remaining = keepGroups(groups, current => current !== pane);

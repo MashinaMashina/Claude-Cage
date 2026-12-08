@@ -7,6 +7,7 @@ import {
   cleanFallbackLines,
   dnsDraftEqual,
   dnsEndpointStatusText,
+  showAlternativeDNSHint,
   dnsHostSummary,
   isInstallDNSFailure,
 } from "./initialization-dns-state.mjs";
@@ -101,4 +102,13 @@ test("dnsEndpointStatusText formats every status and localizes cleanly across al
       }
     }
   }
+});
+
+test("alternative DNS hint distinguishes two providers failing TLS from node failures", () => {
+  const endpoints = ["1.1.1.1", "8.8.8.8"].map(host => ({host, status: "connection", detail: "tls"}));
+  assert.equal(showAlternativeDNSHint({endpoints}), true);
+  assert.equal(showAlternativeDNSHint({endpoints: endpoints.slice(0, 1)}), false);
+  assert.equal(showAlternativeDNSHint({endpoints, node_failure: "unreachable"}), false);
+  assert.equal(showAlternativeDNSHint({endpoints, ok: true}), false);
+  assert.equal(showAlternativeDNSHint({endpoints: [endpoints[0], {...endpoints[1], detail: "timeout"}]}), false);
 });

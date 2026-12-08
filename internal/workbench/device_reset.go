@@ -96,6 +96,7 @@ type deviceResetResult struct {
 	Irreversible      bool               `json:"irreversible"`
 	ArchiveID         string             `json:"archive_id,omitempty"`
 	BatchID           string             `json:"batch_id,omitempty"`
+	BatchState        string             `json:"batch_state,omitempty"`
 	Before            deviceResetSummary `json:"before"`
 	After             deviceResetSummary `json:"after"`
 	CleanedItems      []string           `json:"cleaned_items"`
@@ -393,12 +394,11 @@ func (s *Server) loadLastDeviceResetResult() *deviceResetResult {
 	return &result
 }
 
-func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) {
-	if result == nil {
-		return
+func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) error {
+	if err := host.EnsurePrivateDir(filepath.Dir(s.deviceResetLastResultPath())); err != nil {
+		return err
 	}
-	_ = host.EnsurePrivateDir(filepath.Dir(s.deviceResetLastResultPath()))
-	_ = writePrivate(s.deviceResetLastResultPath(), result)
+	return writePrivate(s.deviceResetLastResultPath(), result)
 }
 
 func (s *Server) listDeviceResetArchives() []deviceResetArchive {
@@ -418,7 +418,7 @@ func (s *Server) listDeviceResetArchives() []deviceResetArchive {
 			continue
 		}
 		var archive deviceResetArchive
-		if json.Unmarshal(data, &archive) != nil || archive.State != "ready" || archive.ID != entry.Name() {
+		if json.Unmarshal(data, &archive) != nil || (archive.State != "ready" && archive.State != "deleting") || archive.ID != entry.Name() {
 			continue
 		}
 		archives = append(archives, archive)
@@ -659,7 +659,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	guestReq := map[string]any{
 		"action":       "reset",
 		"items":        items,
-		"irreversible": irreversible,
+		"irreversible": false, // Retain the batch until restart and verification have succeeded.
 		"rotate_os":    true,
 		"hostname":     nextIdentity.Hostname,
 		"machine_id":   nextIdentity.MachineID(),
@@ -673,11 +673,32 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	}
 	rawOutcome, err := s.runGuestDeviceReset(ctx, guestReq)
 	if err != nil {
-		return fmt.Errorf("客机内重置失败，请重试：%w", err)
+		return fmt.Errorf("客机操作未完成，请先核对恢复批次：%w", err)
 	}
 	var outcome guestResetActionResponse
-	if json.Unmarshal(rawOutcome, &outcome) != nil || outcome.Status == "" {
-		return errors.New("客机内重置返回了无效结果")
+	if json.Unmarshal(rawOutcome, &outcome) != nil || outcome.Irreversible || (outcome.Status != "ok" && outcome.Status != "partial") ||
+		(outcome.BatchID != "" && (len(outcome.BatchID) != 32 || !deviceResetIDPattern.MatchString(outcome.BatchID))) {
+		return errors.New("客机内重置返回了无效结果，请核对恢复批次")
+	}
+	if outcome.BatchID == "" {
+		for _, item := range outcome.Outcomes {
+			if item.Status == "cleaned" {
+				return errors.New("已移动资料但未收到恢复批次编号，请先核对恢复列表")
+			}
+		}
+	}
+	result := &deviceResetResult{Mode: "quick", Before: beforeSummary, BatchID: outcome.BatchID}
+	if result.BatchID != "" {
+		result.BatchState = "retained"
+		if err := s.saveLastDeviceResetResult(result); err != nil {
+			return fmt.Errorf("无法记录已保留的恢复批次 %s：%w", result.BatchID, err)
+		}
+	}
+	if outcome.Status == "partial" {
+		return errors.New("所选资料未全部归档，请先核对恢复批次")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	s.setMessage("正在停止环境以应用新硬件身份…")
@@ -706,10 +727,34 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	}
 
 	s.setMessage("正在以全新身份重新启动环境…")
-	startErr := s.hookStartEnv(false)
-	var netErr networkCheckError
-	if startErr != nil && !errors.As(startErr, &netErr) {
-		return fmt.Errorf("新身份已写入，但重启环境未就绪：%w", startErr)
+	if err := s.hookStartEnv(false); err != nil {
+		return fmt.Errorf("环境重新启动后的验证未通过，请核对恢复批次：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if irreversible && result.BatchID != "" {
+		// A lost reply cannot certify whether the guest completed deletion.
+		// Keep the reference until the guest acknowledges this exact batch.
+		result.BatchState = "cleanup_unconfirmed"
+		if err := s.saveLastDeviceResetResult(result); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			result.BatchState = "retained"
+			return errors.Join(err, s.saveLastDeviceResetResult(result))
+		}
+		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "delete_batch", "batch": result.BatchID})
+		if err != nil {
+			return fmt.Errorf("恢复批次 %s 的删除结果未确认：%w", result.BatchID, err)
+		}
+		var deleted guestResetActionResponse
+		if json.Unmarshal(data, &deleted) != nil || deleted.Status != "ok" || deleted.BatchID != result.BatchID {
+			return fmt.Errorf("恢复批次 %s 的删除结果未确认", result.BatchID)
+		}
+		result.BatchState = "deleted"
+		result.BatchID = ""
+		result.Irreversible = true
 	}
 
 	cleaned := make([]string, 0, len(items))
@@ -722,24 +767,14 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		}
 	}
 	afterSummary := buildDeviceSummary(nextProfile, nextIdentity, runtimeKind, nextIdentity.Hostname, prefixOf(nextIdentity.MachineID(), 8))
-	s.saveLastDeviceResetResult(&deviceResetResult{
-		Mode:              "quick",
-		CompletedAt:       time.Now().Unix(),
-		Irreversible:      irreversible,
-		BatchID:           outcome.BatchID,
-		Before:            beforeSummary,
-		After:             afterSummary,
-		CleanedItems:      cleaned,
-		SkippedItems:      skipped,
-		VZIdentifierReset: vzReset,
-		SMBIOSRotated:     smbiosRotated,
-		OSRotated:         outcome.OSRotated,
-	})
-	diagnostics.Log("info", "device-reset", fmt.Sprintf("quick reset completed mode=quick runtime=%s irreversible=%v", runtimeKind, irreversible))
-	if startErr != nil {
-		return fmt.Errorf("换机已完成，环境已启动但外网保持关闭（建议切换代理节点后重新检测）：%w", startErr)
-	}
-	return nil
+	result.CompletedAt = time.Now().Unix()
+	result.After = afterSummary
+	result.CleanedItems = cleaned
+	result.SkippedItems = skipped
+	result.VZIdentifierReset = vzReset
+	result.SMBIOSRotated = smbiosRotated
+	result.OSRotated = outcome.OSRotated
+	return s.saveLastDeviceResetResult(result)
 }
 
 func randomArchiveID() (string, error) {
@@ -892,7 +927,12 @@ func (s *Server) executeRebuildDeviceReset(customOpts guestprofile.Options, irre
 	}
 
 	if runtimeKind == "container" {
-		return s.executeContainerRebuild(ctx, nextProfile, beforeSummary, archiveDir, manifest, irreversible)
+		env, err := containerenv.Load(s.profile)
+		if err != nil {
+			_ = os.RemoveAll(archiveDir)
+			return err
+		}
+		return s.executeContainerRebuild(ctx, env, nextProfile, beforeSummary, archiveDir, manifest, irreversible)
 	}
 	return s.executeLimaRebuild(ctx, nextProfile, beforeSummary, archiveDir, manifest, irreversible)
 }
@@ -929,9 +969,11 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 		}
 		return movePath(dst, src) == nil
 	}
-	rollback := func() {
+	rollback := func(cause error) error {
 		s.setMessage("新机构建未完成，正在自动回滚原环境…")
-		_ = s.hookStopEnv()
+		if err := s.hookStopEnv(); err != nil {
+			return fmt.Errorf("%w；停止新环境失败，已保留旧环境归档 %s：%v", cause, manifest.ID, err)
+		}
 		removeNew := func(had, moved bool, path string, remove func(string) error) {
 			if !had || moved {
 				_ = remove(path)
@@ -952,61 +994,58 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 			_ = host.RemoveAllWritable(archiveDir)
 		} else {
 			// Never delete the archive when any piece could not be put back.
-			diagnostics.Log("error", "device-reset", "rollback incomplete; archive kept for manual recovery")
+			return fmt.Errorf("%w；未能完整回滚，已保留旧环境归档 %s", cause, manifest.ID)
 		}
+		return fmt.Errorf("已回滚到原有环境：%w", cause)
 	}
 
 	var err error
 	if manifest.HasInstance, err = moveIfExists(instSrc, instDst); err != nil {
-		rollback()
-		return fmt.Errorf("归档旧工作实例失败：%w", err)
+		return rollback(fmt.Errorf("归档旧工作实例失败：%w", err))
 	}
 	if manifest.HasBaseTemplate, err = moveIfExists(baseSrc, baseDst); err != nil {
-		rollback()
-		return fmt.Errorf("归档旧基础模板失败：%w", err)
+		return rollback(fmt.Errorf("归档旧基础模板失败：%w", err))
 	}
 	if manifest.HasBaseVersion, err = moveIfExists(baseVerSrc, baseVerDst); err != nil {
-		rollback()
-		return fmt.Errorf("归档模板版本标记失败：%w", err)
+		return rollback(fmt.Errorf("归档模板版本标记失败：%w", err))
 	}
 	if manifest.HasBaseBuiltBy, err = moveIfExists(baseBuiltSrc, baseBuiltDst); err != nil {
-		rollback()
-		return fmt.Errorf("归档模板构建标记失败：%w", err)
+		return rollback(fmt.Errorf("归档模板构建标记失败：%w", err))
 	}
 	if manifest.HasGuestProfile, err = moveIfExists(profileSrc, profileDst); err != nil {
-		rollback()
-		return fmt.Errorf("归档旧客机配置失败：%w", err)
+		return rollback(fmt.Errorf("归档旧客机配置失败：%w", err))
 	}
 	if err := writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest); err != nil {
-		rollback()
-		return err
+		return rollback(err)
 	}
 
 	if err := guestprofile.Replace(s.profile, nextProfile); err != nil {
-		rollback()
-		return fmt.Errorf("写入新机配置失败：%w", err)
+		return rollback(fmt.Errorf("写入新机配置失败：%w", err))
 	}
 
 	s.setMessage("正在从本地缓存镜像重建全新客机，可能需要数分钟…")
-	startErr := s.hookStartEnv(false)
-	var netErr networkCheckError
-	if startErr != nil && !errors.As(startErr, &netErr) {
-		rollback()
-		return fmt.Errorf("重建新机失败，已自动回滚到原有环境：%w", startErr)
+	if startErr := s.hookStartEnv(false); startErr != nil {
+		return rollback(fmt.Errorf("重建新机失败：%w", startErr))
+	}
+	if err := ctx.Err(); err != nil {
+		return rollback(err)
 	}
 
 	newRuntime, newIdentity, _ := s.detectRuntimeAndIdentity(ctx)
 	finalArchiveID := manifest.ID
+	var cleanupErr error
 	if irreversible {
 		s.setMessage("新机已验证就绪，正在彻底清理旧环境归档…")
-		if rmErr := host.RemoveAllWritable(archiveDir); rmErr != nil {
-			diagnostics.Log("warn", "device-reset", "failed to remove archive after irreversible rebuild: "+rmErr.Error())
+		cleanupErr = removeDeviceArchive(archiveDir, manifest, nil)
+		if cleanupErr == nil {
+			finalArchiveID = ""
 		}
-		finalArchiveID = ""
 	} else {
 		manifest.State = "ready"
 		manifest.Bytes = s.measureDirBytes(archiveDir)
-		_ = writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest)
+		if err := writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest); err != nil {
+			return rollback(err)
+		}
 	}
 
 	afterSummary := buildDeviceSummary(nextProfile, newIdentity, newRuntime, nextProfile.Hostname, "")
@@ -1014,7 +1053,7 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 	for _, t := range defaultDeviceResetTargets() {
 		allIDs = append(allIDs, t.ID)
 	}
-	s.saveLastDeviceResetResult(&deviceResetResult{
+	recordErr := s.saveLastDeviceResetResult(&deviceResetResult{
 		Mode:              "rebuild",
 		CompletedAt:       time.Now().Unix(),
 		Irreversible:      irreversible,
@@ -1026,31 +1065,38 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 		SMBIOSRotated:     newRuntime == "qemu",
 		OSRotated:         true,
 	})
-	diagnostics.Log("info", "device-reset", fmt.Sprintf("rebuild completed runtime=%s irreversible=%v archive=%s", newRuntime, irreversible, finalArchiveID))
-	if startErr != nil {
-		return fmt.Errorf("新机已重建完成，外网保持关闭（建议切换代理节点后重新检测）：%w", startErr)
+	if cleanupErr == nil && recordErr == nil {
+		diagnostics.Log("info", "device-reset", fmt.Sprintf("rebuild completed runtime=%s irreversible=%v archive=%s", newRuntime, irreversible, finalArchiveID))
 	}
-	return nil
+	return errors.Join(cleanupErr, recordErr)
 }
 
-func (s *Server) executeContainerRebuild(ctx context.Context, nextProfile *guestprofile.Profile, beforeSummary deviceResetSummary, archiveDir string, manifest deviceResetArchive, irreversible bool) error {
-	env, err := containerenv.Load(s.profile)
-	if err != nil {
-		_ = os.RemoveAll(archiveDir)
-		return err
-	}
+type rebuildContainer interface {
+	ArchiveCurrent(context.Context, string) (string, error)
+	PrepareFresh(context.Context, *guestprofile.Profile, *guestidentity.Identity, io.Writer) error
+	RestoreArchive(context.Context, string) error
+	DeleteArchive(context.Context, string) error
+}
+
+func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContainer, nextProfile *guestprofile.Profile, beforeSummary deviceResetSummary, archiveDir string, manifest deviceResetArchive, irreversible bool) error {
 	profileSrc := filepath.Join(s.profile, guestprofile.Filename)
 	profileDst := filepath.Join(archiveDir, "guest-profile.json")
 	archivedContainer := false
 	_, statErr := os.Lstat(profileSrc)
 	hadProfile := statErr == nil
 
-	rollback := func() {
+	rollback := func(cause error) error {
 		s.setMessage("新容器重建未完成，正在自动回滚原容器…")
-		_ = s.hookStopEnv()
+		if err := s.hookStopEnv(); err != nil {
+			return fmt.Errorf("%w；停止新环境失败，已保留旧环境归档 %s：%v", cause, manifest.ID, err)
+		}
 		ok := true
 		if archivedContainer {
-			ok = env.RestoreArchive(ctx, manifest.ID) == nil
+			recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			if err := env.RestoreArchive(recoveryCtx, manifest.ID); err != nil {
+				return fmt.Errorf("%w；未能完整回滚，已保留旧环境归档 %s：%v", cause, manifest.ID, err)
+			}
 		}
 		if manifest.HasGuestProfile {
 			ok = movePath(profileDst, profileSrc) == nil && ok
@@ -1061,51 +1107,52 @@ func (s *Server) executeContainerRebuild(ctx context.Context, nextProfile *guest
 			_ = os.RemoveAll(archiveDir)
 		} else {
 			// Keep the archive directory when anything could not be put back.
-			diagnostics.Log("error", "device-reset", "container rollback incomplete; archive kept for manual recovery")
+			return fmt.Errorf("%w；未能完整回滚，已保留旧环境归档 %s", cause, manifest.ID)
 		}
+		return fmt.Errorf("已回滚到原有环境：%w", cause)
 	}
 
+	var err error
 	if manifest.HasGuestProfile, err = moveIfExists(profileSrc, profileDst); err != nil {
-		rollback()
-		return err
+		return rollback(err)
 	}
 	if _, err := env.ArchiveCurrent(ctx, manifest.ID); err != nil {
-		rollback()
-		return err
+		return rollback(err)
 	}
 	archivedContainer = true
 	manifest.ContainerArchiveID = manifest.ID
 	if err := writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest); err != nil {
-		rollback()
-		return err
+		return rollback(err)
 	}
 
 	nextIdentity, err := guestidentity.New()
 	if err != nil {
-		rollback()
-		return err
+		return rollback(err)
 	}
 	nextIdentity.Hostname = nextProfile.Hostname
 	s.setMessage("正在基于固定基础镜像创建全新容器环境…")
 	if err := env.PrepareFresh(ctx, nextProfile, nextIdentity, nil); err != nil {
-		rollback()
-		return fmt.Errorf("创建新容器失败，已自动回滚原容器：%w", err)
+		return rollback(fmt.Errorf("创建新容器失败：%w", err))
 	}
-	startErr := s.hookStartEnv(false)
-	var netErr networkCheckError
-	if startErr != nil && !errors.As(startErr, &netErr) {
-		rollback()
-		return fmt.Errorf("启动新容器失败，已自动回滚原容器：%w", startErr)
+	if startErr := s.hookStartEnv(false); startErr != nil {
+		return rollback(fmt.Errorf("启动新容器失败：%w", startErr))
+	}
+	if err := ctx.Err(); err != nil {
+		return rollback(err)
 	}
 
 	finalArchiveID := manifest.ID
+	var cleanupErr error
 	if irreversible {
-		_ = env.DeleteArchive(ctx, manifest.ID)
-		_ = os.RemoveAll(archiveDir)
-		finalArchiveID = ""
+		cleanupErr = removeDeviceArchive(archiveDir, manifest, func() error { return env.DeleteArchive(ctx, manifest.ID) })
+		if cleanupErr == nil {
+			finalArchiveID = ""
+		}
 	} else {
 		manifest.State = "ready"
-		_ = writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest)
+		if err := writePrivate(filepath.Join(archiveDir, "manifest.json"), manifest); err != nil {
+			return rollback(err)
+		}
 	}
 
 	afterSummary := buildDeviceSummary(nextProfile, nextIdentity, "container", nextProfile.Hostname, prefixOf(nextIdentity.MachineID(), 8))
@@ -1113,7 +1160,7 @@ func (s *Server) executeContainerRebuild(ctx context.Context, nextProfile *guest
 	for _, t := range defaultDeviceResetTargets() {
 		allIDs = append(allIDs, t.ID)
 	}
-	s.saveLastDeviceResetResult(&deviceResetResult{
+	recordErr := s.saveLastDeviceResetResult(&deviceResetResult{
 		Mode:         "rebuild",
 		CompletedAt:  time.Now().Unix(),
 		Irreversible: irreversible,
@@ -1123,10 +1170,7 @@ func (s *Server) executeContainerRebuild(ctx context.Context, nextProfile *guest
 		CleanedItems: allIDs,
 		OSRotated:    true,
 	})
-	if startErr != nil {
-		return fmt.Errorf("新容器已重建完成，外网保持关闭（建议切换代理节点后重新检测）：%w", startErr)
-	}
-	return nil
+	return errors.Join(cleanupErr, recordErr)
 }
 
 func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Request) {
@@ -1170,6 +1214,10 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "restore", "batch": input.ID})
 		if err != nil {
 			requestError(w, errors.New("恢复批次失败，已有数据与恢复副本均保留"))
+			return
+		}
+		if err := s.recordBatchAction(input.ID, "restore", data); err != nil {
+			requestError(w, err)
 			return
 		}
 		jsonReply(w, json.RawMessage(data))
@@ -1410,6 +1458,10 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 			requestError(w, errors.New("删除恢复批次失败"))
 			return
 		}
+		if err := s.recordBatchAction(input.ID, "delete_batch", data); err != nil {
+			requestError(w, err)
+			return
+		}
 		jsonReply(w, json.RawMessage(data))
 		return
 	}
@@ -1421,19 +1473,76 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	var manifest deviceResetArchive
-	if json.Unmarshal(data, &manifest) == nil && manifest.RuntimeKind == "container" && manifest.ContainerArchiveID != "" {
-		if env, loadErr := containerenv.Load(s.profile); loadErr == nil {
+	if json.Unmarshal(data, &manifest) != nil || manifest.ID != input.ID || (manifest.State != "ready" && manifest.State != "deleting") {
+		http.Error(w, "旧环境归档状态无效", http.StatusConflict)
+		return
+	}
+	var removeContainer func() error
+	if manifest.RuntimeKind == "container" && manifest.ContainerArchiveID != "" {
+		removeContainer = func() error {
+			env, err := containerenv.Load(s.profile)
+			if err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			defer cancel()
-			if err := env.DeleteArchive(ctx, manifest.ContainerArchiveID); err != nil {
-				requestError(w, fmt.Errorf("删除归档容器失败：%w", err))
-				return
-			}
+			return env.DeleteArchive(ctx, manifest.ContainerArchiveID)
 		}
 	}
-	if err := host.RemoveAllWritable(archiveDir); err != nil {
-		requestError(w, fmt.Errorf("删除归档目录失败：%w", err))
+	if err := removeDeviceArchive(archiveDir, manifest, removeContainer); err != nil {
+		requestError(w, err)
 		return
 	}
 	jsonReply(w, map[string]any{"status": "ok", "id": input.ID})
+}
+
+// Reconcile a user-initiated restore or delete with the saved receipt.
+func (s *Server) recordBatchAction(id, action string, data []byte) error {
+	var reply guestResetActionResponse
+	if json.Unmarshal(data, &reply) != nil || reply.BatchID != id || (reply.Status != "ok" && !(action == "restore" && reply.Status == "partial")) {
+		return errors.New("恢复批次操作结果未确认，请刷新状态后核对")
+	}
+	last := s.loadLastDeviceResetResult()
+	if last == nil || last.BatchID != id || reply.Status == "partial" {
+		return nil
+	}
+	last.BatchID = ""
+	last.BatchState = ""
+	if action == "delete_batch" {
+		last.BatchState = "deleted"
+	}
+	return s.saveLastDeviceResetResult(last)
+}
+
+// Keep the manifest until the other contents are gone. A partially deleted
+// archive can be cleaned up again, but is no longer a valid restore source.
+func removeDeviceArchive(dir string, manifest deviceResetArchive, removeContainer func() error) error {
+	manifest.State = "deleting"
+	path := filepath.Join(dir, "manifest.json")
+	if err := writePrivate(path, manifest); err != nil {
+		return fmt.Errorf("无法标记待清理的归档 %s：%w", manifest.ID, err)
+	}
+	if removeContainer != nil {
+		if err := removeContainer(); err != nil {
+			return fmt.Errorf("清理旧容器归档 %s 失败：%w", manifest.ID, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "manifest.json" {
+			if err := host.RemoveAllWritable(filepath.Join(dir, entry.Name())); err != nil {
+				return fmt.Errorf("清理旧环境归档 %s 失败：%w", manifest.ID, err)
+			}
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if err := os.Remove(dir); err != nil {
+		return errors.Join(err, writePrivate(path, manifest))
+	}
+	return nil
 }

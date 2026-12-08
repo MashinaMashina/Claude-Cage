@@ -51,6 +51,28 @@ function localizeEvidence(check, tr) {
   return tr(message.key, ...args);
 }
 
+export function interruptionReason(interruption, tr) {
+  return interruption.reason
+    ? tr("首次关闭原因：{0}", localizeBackendMessage(interruption.reason, tr))
+    : tr("首次关闭原因未记录");
+}
+
+function InterruptionDetails({ interruption, status, tr }) {
+  const formatTime = value => new Date(value).toLocaleString(activeInterfaceLanguage());
+  return <>
+    <p>{interruption.closed_at && <time dateTime={interruption.closed_at}>{formatTime(interruption.closed_at)} · </time>}{interruptionReason(interruption, tr)}</p>
+    {interruption.last_error && <p>
+      {tr("最近一次检查结果")}{interruption.last_checked_at && <> · <time dateTime={interruption.last_checked_at}>{formatTime(interruption.last_checked_at)}</time></>}
+      <br />{localizeBackendMessage(interruption.last_error, tr)}
+    </p>}
+    {!interruption.reason && !interruption.last_error && status.safety?.gate?.reason &&
+      <p>{localizeBackendMessage(status.safety.gate.reason, tr)}</p>}
+    {status.job?.running ? <p>{localizeBackendMessage(status.job.message, tr)}</p>
+      : interruption.next ? <p>{tr("下次重检：{0}", formatTime(interruption.next))}</p>
+        : interruption.recovery_status && <p>{localizeBackendMessage(interruption.recovery_status, tr)}</p>}
+  </>;
+}
+
 export function SafetyPanel({
   status,
   onClose,
@@ -66,24 +88,28 @@ export function SafetyPanel({
     report = safety.report;
   const busy = Boolean(status.job?.running),
     online = network.mode === "open";
+  const summary = busy ? status.job.message : status.network_error || (online
+    ? tr("关键检查已通过，后台继续核对出口规则与环境配置。")
+    : safety.error || safety.gate?.reason || tr("完成关键检查后，才允许连接外部网站。"));
   const passed =
     report?.checks?.filter((c) => c.critical && c.state === "passed").length ||
     0;
   const total = report?.checks?.filter((c) => c.critical).length || 0;
+  const canRecheck = Boolean(status.ready && safety.gate);
   const run = async () => {
     setError("");
     if (
       status.vm_running &&
-      !safety.gate &&
+      !canRecheck &&
       !(await onConfirm({
-        title: "重启环境并加载检测组件？",
+        title: safety.gate ? "重启并检查" : "重启环境并加载检测组件？",
         body: "当前终端会话将结束。请先保存文件，浏览器登录与项目文件会保留。",
         confirm: "重启并检查",
       }))
     )
       return;
     try {
-      await api(status.ready && safety.gate ? "/safety/check" : "/start", {});
+      await api(canRecheck ? "/safety/check" : "/start", {});
     } catch (e) {
       setError(e.message);
     }
@@ -132,7 +158,7 @@ export function SafetyPanel({
               ? tr("检查进行中")
               : online
                 ? tr("暂停外网并重检")
-                : status.ready && safety.gate
+                : canRecheck
                   ? tr("重新检测")
                   : status.vm_running
                     ? tr("重启并检查")
@@ -152,19 +178,9 @@ export function SafetyPanel({
           )}
           <div>
             <h3>{tr(network.label)}</h3>
-            <p>
-              {busy
-                ? localizeBackendMessage(status.job.message, tr)
-                : online
-                  ? (status.network_error ? localizeBackendMessage(status.network_error, tr) : tr("关键检查已通过，后台继续核对出口规则与环境配置。"))
-                  : (status.network_error
-                    ? localizeBackendMessage(status.network_error, tr)
-                    : safety.error
-                      ? localizeBackendMessage(safety.error, tr)
-                      : safety.gate?.reason
-                        ? localizeBackendMessage(safety.gate.reason, tr)
-                        : tr("完成关键检查后，才允许连接外部网站。"))}
-            </p>
+            {status.network_interruption && (network.mode === "closed" || network.mode === "checking") && !status.network_paused
+              ? <InterruptionDetails interruption={status.network_interruption} status={status} tr={tr} />
+              : <p>{localizeBackendMessage(summary, tr)}</p>}
           </div>
           <button className="text-button" onClick={() => onSettings("network")}>
             <Settings size={15} />
@@ -212,7 +228,7 @@ export function SafetyPanel({
                     >
                       <summary>
                         <Icon size={16} />
-                        <strong>{tr(check.title)}</strong>
+                        <strong>{localizeBackendMessage(check.title, tr)}</strong>
                         <span>
                           {check.state === "passed"
                             ? tr("通过")
@@ -249,7 +265,7 @@ export function SafetyPanel({
                 <p key={check.id}>
                   <CircleHelp size={15} />
                   <span>
-                    <strong>{tr(check.title)}:</strong>{" "}
+                    <strong>{localizeBackendMessage(check.title, tr)}</strong>{" "}
                     {localizeEvidence(check, tr)}
                   </span>
                 </p>

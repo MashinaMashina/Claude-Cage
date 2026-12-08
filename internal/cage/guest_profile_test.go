@@ -8,6 +8,7 @@ import (
 )
 
 func TestConfiguredGuestScripts(t *testing.T) {
+	skipGuestScriptOnWindows(t)
 	p, e := guestprofile.New(guestprofile.Options{Username: "alex", BrowserUsername: "web", AudioName: "speaker123", AudioDescription: "USB Speakers", ExtensionName: "My Tab Layout", DisplayWidth: 1920, DisplayHeight: 1080, BrowserWidth: 1280, BrowserHeight: 720, WebGL: "disabled", Canvas: "blocked"})
 	if e != nil {
 		t.Fatal(e)
@@ -20,7 +21,7 @@ func TestConfiguredGuestScripts(t *testing.T) {
 				t.Fatalf("%s retains %q", name, bad)
 			}
 		}
-		for _, want := range []string{`"-u", "alex", "/usr/local/bin/cage-native-input"`, `"-u", "alex", executable`, "sudo -H -u web xdg-mime", "User=web\n", "/home/alex", "--window-size=1280,720", "--disable-reading-from-canvas", "--disable-webgl", "browser-panes-" + p.ExtensionSuffix, `"name": "My Tab Layout"`, "source_name=speaker123_input", `source_properties="device.description='USB Speakers'"`, "set-default-source speaker123_input", "/usr/local/bin/cage-audio-input", "1920x1080"} {
+		for _, want := range []string{`"-u", "alex", "/usr/local/libexec/native-input"`, "sudo -H -u web xdg-mime", "User=web\n", "/home/alex", "--window-size=1280,720", "--disable-reading-from-canvas", "--disable-webgl", "browser-panes-" + p.ExtensionSuffix, `"name": "My Tab Layout"`, "source_name=speaker123_input", `source_properties="device.description='USB Speakers'"`, "set-default-source speaker123_input", "/usr/local/libexec/audio-input", "1920x1080"} {
 			if !strings.Contains(script, want) {
 				t.Fatalf("%s misses %q", name, want)
 			}
@@ -34,6 +35,7 @@ func TestConfiguredGuestScripts(t *testing.T) {
 }
 
 func TestVirGLProvisioningAndCustomHomes(t *testing.T) {
+	skipGuestScriptOnWindows(t)
 	p, err := guestprofile.New(guestprofile.Options{Username: "alex", BrowserUsername: "web", WorkHome: "/home/projects", BrowserHome: "/home/browsing", GPUBackend: "virgl", GraphicsBackend: "opengl"})
 	if err != nil {
 		t.Fatal(err)

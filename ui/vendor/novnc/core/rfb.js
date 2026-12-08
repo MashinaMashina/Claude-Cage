@@ -326,16 +326,16 @@ export default class RFB extends EventTargetMixin {
 
     get viewOnly() { return this._viewOnly; }
     set viewOnly(viewOnly) {
-        this._viewOnly = viewOnly;
-
         if (this._rfbConnectionState === "connecting" ||
             this._rfbConnectionState === "connected") {
             if (viewOnly) {
+                // ungrab() sends the releases for keys still down on the server.
                 this._keyboard.ungrab();
             } else {
                 this._keyboard.grab();
             }
         }
+        this._viewOnly = viewOnly;
     }
 
     get capabilities() { return this._capabilities; }

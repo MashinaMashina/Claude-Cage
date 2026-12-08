@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
@@ -28,6 +27,7 @@ var (
 )
 
 type terminalRequest struct {
+	programStatusID string
 	BackgroundLogin bool    `json:"background_login,omitempty"`
 	LoginProxyNode  *string `json:"login_proxy_node,omitempty"`
 	Workspace       string  `json:"workspace"`
@@ -86,6 +86,7 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 		title = "Claude 账号登录"
 	}
 	session := newTerminalSession(file)
+	session.programStatus.id = input.programStatusID
 	session.hostInput = input.hostInput
 	session.creationOrder = m.sequence
 	session.backgroundLogin = background
@@ -365,10 +366,11 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		}
 		// The guest can be unreadable or not yet started while its host PTY
 		// already owns this conversation. A stale snapshot cannot start a copy.
-		if existing := s.terminals.get(record.TerminalID); existing != nil && existing.ownsConversation() {
+		// A PTY that now serves another CLI session is neither reused nor removed.
+		if existing := s.recordTerminal(record); existing != nil && existing.ownsConversation() {
 			return existing, nil
 		}
-		if existing := s.terminals.get(record.TerminalID); existing != nil && existing.ended() {
+		if existing := s.recordTerminal(record); existing != nil && existing.ended() {
 			s.terminals.remove(record.TerminalID)
 		}
 	}
@@ -423,7 +425,10 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			launchCommand += " --add-dir " + shellescape.Quote(directory)
 		}
 	}
-	script := terminalScript(guestPath(workspace), input.Kind, launchCommand)
+	if input.Kind != "claude-login" && s.supportsAgentAwake() {
+		input.programStatusID = randomToken()[:32]
+	}
+	script := terminalScript(guestPath(workspace), input.Kind, launchCommand, input.programStatusID)
 	var selection claudeSelection
 	var finished func()
 	if managed {
@@ -467,11 +472,22 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			if !login && selection.Subject == "" {
 				return nil, errors.New("Claude 账号状态已变化，请重试")
 			}
-			script = managedClaudeTerminalScript(guestPath(workspace), launchCommand, selection.GuestID, selection.Subject, login)
+			script = managedClaudeTerminalScript(guestPath(workspace), launchCommand, selection.GuestID, selection.Subject, login, input.programStatusID)
 			if login {
+				if selection.ID != "" {
+					a, err := s.accountForRoute(selection.ID)
+					if err != nil {
+						return nil, err
+					}
+					if a.BrowserProfile {
+						if err := s.changeAccountDesktop(s.operationContext(), a.DesktopInstanceID, a, "browser"); err != nil {
+							return nil, err
+						}
+					}
+				}
 				if input.loginDraft == nil {
 					finished = func() {
-						ctx, cancel := context.WithTimeout(s.lifetimeContext(), 12*time.Second)
+						ctx, cancel := context.WithTimeout(s.lifetimeContext(), 2*claudeAccountProbeTimeout)
 						defer cancel()
 						_ = s.confirmClaudeLogin(ctx, selection.ID)
 					}
@@ -485,7 +501,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	}
 	var conversation *mobileRecord
 	if input.Kind == "claude" && sharedCLILauncher(command) {
-		script, conversation, err = s.prepareTerminalConversation(workspace, selection, input.sharedID, input.AutoHandoff)
+		script, conversation, err = s.prepareTerminalConversation(workspace, selection, input.sharedID, input.AutoHandoff, input.programStatusID)
 		if err != nil {
 			return nil, err
 		}
@@ -597,6 +613,8 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 	return snapshot, nil
 }
 
+const claudeInstallPendingMessage = "Claude Code 正在安装或更新，请等待完成后重试"
+
 func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 	exitCode := -1
 	var exitErr *exec.ExitError
@@ -621,11 +639,23 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 			cause:    err,
 			exitCode: exitCode,
 		}
+	case strings.Contains(stderr, "Claude Code 正在安装或更新"):
+		return &accountProbeError{
+			message:  claudeInstallPendingMessage,
+			cause:    err,
+			exitCode: exitCode,
+		}
 	case strings.Contains(stderr, "未找到官方 Claude Code CLI") ||
 		strings.Contains(lower, "claude is not installed") ||
 		strings.Contains(lower, "claude: command not found"):
 		return &accountProbeError{
 			message:  "未找到官方 Claude Code CLI，请先在环境中安装后重试",
+			cause:    err,
+			exitCode: exitCode,
+		}
+	case strings.Contains(stderr, "准备终端或启动官方 Claude CLI 失败"):
+		return &accountProbeError{
+			message:  "准备终端或启动官方 Claude CLI 失败，请检查目录权限并同步环境组件后重试" + exitSuffix,
 			cause:    err,
 			exitCode: exitCode,
 		}
@@ -635,7 +665,7 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 			cause:    err,
 			exitCode: exitCode,
 		}
-	case strings.Contains(lower, "/usr/local/bin/cage-claude-account") &&
+	case (strings.Contains(lower, "/usr/local/libexec/claude-account") || strings.Contains(lower, "/usr/local/bin/cage-claude-account")) &&
 		(strings.Contains(lower, "no such file") || strings.Contains(lower, "not found") || strings.Contains(lower, "permission denied")),
 		exitCode == 127 && !strings.Contains(lower, "unshare"):
 		return &accountProbeError{
@@ -699,46 +729,56 @@ func claudeSnapshotCommand(id string) string {
 }
 
 func claudeGuestReportCommand(id, subject string) string {
-	command := "exec /usr/local/bin/cage-claude-account snapshot " + id
+	command := "exec /usr/local/libexec/claude-account snapshot " + id
 	if subject != "" {
-		command = "exec /usr/local/bin/cage-claude-account usage " + id + " " + shellescape.Quote(subject)
+		command = "exec /usr/local/libexec/claude-account usage " + id + " " + shellescape.Quote(subject)
 	}
 	if id == "default" {
 		// Use the same login shell a regular terminal opens, including its
 		// configured API/provider environment. Isolate startup banners from
 		// the JSON output and keep the probe outside every shared project.
-		command = `set -o pipefail; cd "$HOME" && env TERM=xterm-256color COLORTERM=truecolor CAGE_WORKBENCH=1 /bin/bash -lic ` +
+		command = `set -o pipefail; cd "$HOME" && env TERM=xterm-256color COLORTERM=truecolor WORKBENCH_TERMINAL=1 /bin/bash -lic ` +
 			shellescape.Quote(`printf '\nCAGE_CLAUDE_SNAPSHOT '; `+command) +
 			` | sed -n 's/^CAGE_CLAUDE_SNAPSHOT //p'`
 	}
 	return command
 }
 
-func managedClaudeTerminalScript(workspace, command, accountID, subject string, login bool) string {
+func managedClaudeTerminalScript(workspace, command, accountID, subject string, login bool, terminalID string) string {
 	if login {
-		return "cd \"$HOME\" && exec /usr/local/bin/cage-claude-account login " + shellescape.Quote(accountID)
+		return "cd \"$HOME\" && exec /usr/local/libexec/claude-account login " + shellescape.Quote(accountID)
 	}
 	// The interactive shell still interprets the user's saved command and
 	// remains useful when Claude exits. The shim scopes subsequent invocations
 	// in this shell to the same official CLI profile.
-	env := `export CAGE_CLAUDE_ACCOUNT_ID=` + shellescape.Quote(accountID) +
-		` CAGE_CLAUDE_SUBJECT=` + shellescape.Quote(subject) + "; "
+	env := `export ACCOUNT_PROFILE_ID=` + shellescape.Quote(accountID) +
+		` ACCOUNT_SUBJECT=` + shellescape.Quote(subject) + "; "
 	if accountID != "default" {
-		env += `export CLAUDE_CONFIG_DIR="$HOME/.local/share/cage/claude-accounts/$CAGE_CLAUDE_ACCOUNT_ID/config"; `
+		// An environment whose components predate the current names keeps its
+		// data under the former one until the update moves it.
+		env += `account_data="$HOME/.local/share/workbench"; if [ ! -e "$account_data" ] && [ ! -L "$account_data" ] && [ -d "$HOME/.local/share/cage" ]; then account_data="$HOME/.local/share/cage"; fi; export CLAUDE_CONFIG_DIR="$account_data/claude-accounts/$ACCOUNT_PROFILE_ID/config"; unset account_data; `
 	}
-	env += `export PATH="/usr/local/lib/cage-claude-bin:$PATH"; `
-	body := env + `eval "$CAGE_TERMINAL_COMMAND"; unset CAGE_TERMINAL_COMMAND; exec bash -i`
-	return "cd " + shellescape.Quote(workspace) +
-		" && exec env TERM=xterm-256color COLORTERM=truecolor CAGE_WORKBENCH=1 CAGE_TERMINAL_COMMAND=" +
+	env += `export PATH="/usr/local/libexec/claude-wrapper:$PATH"; `
+	body := env + `eval "$TERMINAL_COMMAND"; unset TERMINAL_COMMAND; exec bash -i`
+	return terminalEnvironment(workspace, terminalID) + "TERMINAL_COMMAND=" +
 		shellescape.Quote(command) + " bash -lic " + shellescape.Quote(body)
+}
+
+func terminalEnvironment(workspace, terminalID string) string {
+	prefix := "cd " + shellescape.Quote(workspace) + " && exec env TERM=xterm-256color COLORTERM=truecolor WORKBENCH_TERMINAL=1 "
+	if terminalID != "" {
+		// This shell starts a new PTY with its own host-registered identifier.
+		prefix += "TERM_SESSION_ID=" + shellescape.Quote(terminalID) + " "
+	}
+	return prefix
 }
 
 // The saved command is interpreted only by the guest's interactive shell.
 // Reconnecting a viewer never executes it again; exiting Claude leaves a shell.
-func terminalScript(workspace, kind, command string) string {
-	prefix := "cd " + shellescape.Quote(workspace) + " && exec env TERM=xterm-256color COLORTERM=truecolor CAGE_WORKBENCH=1 "
+func terminalScript(workspace, kind, command, terminalID string) string {
+	prefix := terminalEnvironment(workspace, terminalID)
 	if kind != "claude" {
 		return prefix + "bash -l"
 	}
-	return prefix + "CAGE_TERMINAL_COMMAND=" + shellescape.Quote(command) + " bash -lic " + shellescape.Quote("eval \"$CAGE_TERMINAL_COMMAND\"; unset CAGE_TERMINAL_COMMAND; exec bash -il")
+	return prefix + "TERMINAL_COMMAND=" + shellescape.Quote(command) + " bash -lic " + shellescape.Quote("eval \"$TERMINAL_COMMAND\"; unset TERMINAL_COMMAND; exec bash -il")
 }

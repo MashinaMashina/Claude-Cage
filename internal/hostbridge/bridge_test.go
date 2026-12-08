@@ -124,7 +124,7 @@ func TestRefusedCommandDoesNotRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		create = "Set-Content made.txt x"
 	}
-	_, result := call(t, bridge, commandInput{Command: create})
+	_, result := call(t, bridge, commandInput{Command: create, Background: true, TimeoutSeconds: 15, Env: map[string]string{"LANG": "C"}})
 	if !result.IsError {
 		t.Fatal("a refused command returned a result")
 	}
@@ -135,7 +135,7 @@ func TestRefusedCommandDoesNotRun(t *testing.T) {
 		t.Fatal("a refused command ran")
 	}
 	real, _ := filepath.EvalSymlinks(dir)
-	if asked.Command != create || asked.Dir != real || asked.Project != real {
+	if asked.Command != create || asked.Dir != real || asked.Project != real || !asked.Background || asked.TimeoutSeconds != 15 || asked.Env["LANG"] != "C" {
 		t.Fatalf("asked about %+v", asked)
 	}
 	refuse = false

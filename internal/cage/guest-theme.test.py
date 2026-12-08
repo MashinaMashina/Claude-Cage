@@ -70,12 +70,12 @@ class GuestThemeTests(unittest.TestCase):
             claude_settings.parent.mkdir(parents=True)
             claude_settings.write_text(json.dumps({"model": "sonnet"}), encoding="utf-8")
 
-            shared_settings = home / ".local/share/cage/claude-shared/settings.json"
+            shared_settings = home / ".local/share/workbench/claude-shared/settings.json"
             shared_settings.parent.mkdir(parents=True)
             shared_settings.write_text(json.dumps({"language": "zh"}), encoding="utf-8")
 
             acc_id = "a" * 24
-            acc_dir = home / ".local/share/cage/claude-accounts" / acc_id
+            acc_dir = home / ".local/share/workbench/claude-accounts" / acc_id
             (acc_dir / "config").mkdir(parents=True)
             (acc_dir / "config/settings.json").write_text(json.dumps({"env": {}}), encoding="utf-8")
             (acc_dir / "config/.claude.json").write_text(json.dumps({"numStartups": 3}), encoding="utf-8")
@@ -94,7 +94,7 @@ class GuestThemeTests(unittest.TestCase):
             guest_theme.apply_theme("dark", home=home)
 
             self.assertEqual(
-                (home / ".config/claude-cage/theme-variant").read_text(encoding="utf-8"),
+                (home / ".config/workbench/theme-variant").read_text(encoding="utf-8"),
                 "dark\n",
             )
             cs_data = json.loads(cs_path.read_text(encoding="utf-8"))
@@ -140,7 +140,7 @@ class GuestThemeTests(unittest.TestCase):
 
             guest_theme.apply_theme("light", home=home)
 
-            self.assertEqual((home / ".config/claude-cage/theme-variant").read_text(encoding="utf-8"), "light\n")
+            self.assertEqual((home / ".config/workbench/theme-variant").read_text(encoding="utf-8"), "light\n")
             cs_after = json.loads(cs_path.read_text(encoding="utf-8"))
             self.assertEqual(cs_after["workbench.colorTheme"], "Default Light Modern")
             self.assertEqual(cs_after["workbench.colorCustomizations"]["editor.selectionBackground"], "#ff00ff")
@@ -184,7 +184,7 @@ class GuestThemeTests(unittest.TestCase):
 
             sighup = getattr(signal, "SIGHUP", 1)
             with (
-                mock.patch.dict(os.environ, {"CAGE_THEME_RUNTIME_DIRS": str(runtime)}),
+                mock.patch.dict(os.environ, {"THEME_RUNTIME_DIRS": str(runtime)}),
                 mock.patch.object(guest_theme.os, "kill", side_effect=fake_kill),
                 mock.patch.object(guest_theme.signal, "SIGHUP", sighup, create=True),
                 mock.patch.object(guest_theme, "reload_xsettingsd", wraps=lambda d: guest_theme._orig_reload(d) if hasattr(guest_theme, "_orig_reload") else None),
@@ -193,7 +193,7 @@ class GuestThemeTests(unittest.TestCase):
 
             orig_reload = guest_theme.reload_xsettingsd
             with (
-                mock.patch.dict(os.environ, {"CAGE_THEME_RUNTIME_DIRS": str(runtime)}),
+                mock.patch.dict(os.environ, {"THEME_RUNTIME_DIRS": str(runtime)}),
                 mock.patch.object(guest_theme.os, "kill", side_effect=fake_kill),
                 mock.patch.object(guest_theme.signal, "SIGHUP", sighup, create=True),
                 mock.patch.object(guest_theme, "gsettings_binary", return_value="/usr/bin/gsettings"),
@@ -325,7 +325,7 @@ class GuestThemeTests(unittest.TestCase):
 
                 worker = threading.Thread(target=accept_one, daemon=True)
                 worker.start()
-                with mock.patch.dict(os.environ, {"CAGE_THEME_RUNTIME_DIRS": str(root)}):
+                with mock.patch.dict(os.environ, {"THEME_RUNTIME_DIRS": str(root)}):
                     guest_theme.apply_theme("dark", home=root)
                 worker.join(timeout=4)
             self.assertEqual(received, [(b"POST", b"/appearance", {"variant": "dark"})])

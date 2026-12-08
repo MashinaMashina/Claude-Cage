@@ -93,6 +93,14 @@ func TestBrowserEditorWorkspaceRESTUsesAuthorizedWindowsProjects(t *testing.T) {
 	if !reflect.DeepEqual(event, got) {
 		t.Fatal("clipboard event prevented the next snapshot from mapping Windows workspaces")
 	}
+	updateFrame := "event: desktop-update\ndata: {}\n\n"
+	stream = httptest.NewRecorder()
+	if err := s.writeBrowserEvents(context.Background(), stream, strings.NewReader(updateFrame+"data: "+snapshot+"\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stream.Body.String(), updateFrame) {
+		t.Fatal("desktop-update event was changed or treated as a browser tab snapshot")
+	}
 }
 
 type browserGrantReader struct {

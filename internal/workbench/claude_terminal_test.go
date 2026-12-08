@@ -21,7 +21,7 @@ func TestClaudeTerminalRunsSavedCommandOnceAndReturnsToShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := `printf '%s\n' 'argument with spaces; $(not-executed)' >> command-result`
-	cmd := exec.Command("bash", "-c", terminalScript(dir, "claude", command))
+	cmd := exec.Command("bash", "-c", terminalScript(dir, "claude", command, ""))
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 	cmd.Stdin = strings.NewReader("printf shell-returned > shell-result\nexit\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -34,6 +34,29 @@ func TestClaudeTerminalRunsSavedCommandOnceAndReturnsToShell(t *testing.T) {
 	b, err = os.ReadFile(filepath.Join(dir, "shell-result"))
 	if err != nil || string(b) != "shell-returned" {
 		t.Fatalf("terminal did not return to shell: %q, %v", b, err)
+	}
+}
+
+func TestNewTerminalReceivesRegisteredID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("guest Bash integration runs on Unix")
+	}
+	work := t.TempDir()
+	inherited := strings.Repeat("a", 32)
+	registered := strings.Repeat("b", 32)
+	for _, tc := range []struct{ name, id, want string }{
+		{"tracked", registered, registered},
+		{"untracked", "", inherited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := terminalEnvironment(work, tc.id) + `bash -c 'printf %s "$TERM_SESSION_ID"'`
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(), "TERM_SESSION_ID="+inherited)
+			got, err := cmd.Output()
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("guest terminal ID %q, want %q: %v", got, tc.want, err)
+			}
+		})
 	}
 }
 
@@ -104,12 +127,19 @@ func TestManagedTerminalPreservesTheSelectedProfileInTheGuestShell(t *testing.T)
 	}
 	home := t.TempDir()
 	const managed = "111111111111111111111111"
-	for _, tc := range []struct{ guestID, want string }{
-		{"default", home + "/custom-config"},
-		{managed, home + "/.local/share/cage/claude-accounts/" + managed + "/config"},
+	// An environment not yet updated keeps the data under the former name.
+	former := t.TempDir()
+	if err := os.MkdirAll(former+"/.local/share/cage/claude-accounts", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ home, guestID, want string }{
+		{home, "default", home + "/custom-config"},
+		{home, managed, home + "/.local/share/workbench/claude-accounts/" + managed + "/config"},
+		{former, managed, former + "/.local/share/cage/claude-accounts/" + managed + "/config"},
 	} {
+		home := tc.home
 		work := t.TempDir()
-		cmd := exec.Command("bash", "-c", managedClaudeTerminalScript(work, `printf '%s' "$CLAUDE_CONFIG_DIR/$CAGE_CLAUDE_ACCOUNT_ID/$CAGE_CLAUDE_SUBJECT" > observed`, tc.guestID, "expected", false))
+		cmd := exec.Command("bash", "-c", managedClaudeTerminalScript(work, `printf '%s' "$CLAUDE_CONFIG_DIR/$ACCOUNT_PROFILE_ID/$ACCOUNT_SUBJECT" > observed`, tc.guestID, "expected", false, ""))
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + home + "/custom-config"}
 		cmd.Stdin = strings.NewReader("exit\n")
 		if b, err := cmd.CombinedOutput(); err != nil {
@@ -153,7 +183,7 @@ func TestDefaultClaudeProbeUsesRegularLoginEnvironment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "show-environment"), []byte("#!/bin/sh\nprintf '%s' \"$CAGE_FIXTURE_AUTH|$PWD|$1|$2\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.Replace(claudeSnapshotCommand("default"), "/usr/local/bin/cage-claude-account", `"$HOME/show-environment"`, 1)
+	script := strings.Replace(claudeSnapshotCommand("default"), "/usr/local/libexec/claude-account", `"$HOME/show-environment"`, 1)
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}

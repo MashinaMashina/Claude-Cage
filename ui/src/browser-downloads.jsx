@@ -21,6 +21,7 @@ import {
   runtimeURL,
 } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
+import { nativeChooserMatches } from "./desktop-file-routing.mjs";
 
 export function useDownloadNotifications(
   downloads = [],
@@ -46,6 +47,7 @@ export function useDownloadNotifications(
         );
       if (
         item.target === "desktop" &&
+        item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         previous.current.get(item.id)?.state !== item.state
       ) {
@@ -55,10 +57,11 @@ export function useDownloadNotifications(
           onStatus(translate("“{0}”已保存到下载暂存目录", item.name));
       }
       if (item.openError && previous.current.get(item.id)?.openError !== item.openError)
-        onStatus(`“${item.name}”${item.openError}`);
+        onStatus(`“${item.name}”${item.openError}`, "error");
       if (
         nativeAvailable() &&
         !uploading &&
+        item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         !prompted.current.has(item.id) &&
         (item.state === "saved" ||
@@ -69,7 +72,7 @@ export function useDownloadNotifications(
         prompted.current.add(item.id);
         queue.current = queue.current
           .then(() => saveDownload(item))
-          .catch((error) => onStatus(error.message));
+          .catch((error) => onStatus(error.message, "error"));
       }
     }
     previous.current = new Map(downloads.map((item) => [item.id, { state: item.state, openError: item.openError }]));
@@ -82,7 +85,9 @@ function desktopFilesPollDelay(failures, windowVisible) {
   return Math.min((windowVisible ? 1500 : 4500) * 2 ** Math.min(failures, 4), 15000);
 }
 
-export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible = true) {
+// nativeDesktops lists the desktop IDs on screen whose choosers the native
+// bridge may answer (see nativeChooserDesktops); null answers none.
+export function useDesktopFiles(ready, onStatus, nativeDesktops, windowVisible = true) {
   const connection = getClientContext().connection_id;
   const windowShown = useRef(windowVisible);
   windowShown.current = windowVisible;
@@ -92,8 +97,13 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
     if (windowVisible) wake.current?.();
   }, [windowVisible]);
   const [files, setFiles] = useState({ uploads: [], downloads: [] });
-  const viewVisible = useRef(desktopVisible);
-  viewVisible.current = desktopVisible;
+  const viewDesktops = useRef(nativeDesktops);
+  viewDesktops.current = nativeDesktops;
+  const desktopsKey = nativeDesktops?.join(",") || "";
+  useEffect(() => {
+    // A chooser already pending for the desktop just shown opens at once.
+    if (desktopsKey) wake.current?.();
+  }, [desktopsKey]);
   const status = useRef(onStatus);
   status.current = onStatus;
   useEffect(() => {
@@ -117,9 +127,11 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
             downloads: value.downloads || [],
           });
         for (const request of value.uploads || []) {
-          if (disposed || !viewVisible.current || !nativeAvailable()) break;
+          if (disposed || !nativeAvailable()) break;
           if (request.directory || (request.kind && request.kind !== "chooser") || handled.has(request.id)) continue;
-          const body = { target: "desktop", id: request.id };
+          // Re-read for each request: the view may change while a chooser is open.
+          if (!nativeChooserMatches(request, viewDesktops.current)) continue;
+          const body = { target: "desktop", id: request.id, ...(request.desktop ? { desktop: request.desktop } : {}) };
           try {
             assertConnection(connection);
             const selection = await native("chooseUploadFiles", { multiple: request.multiple });
@@ -127,9 +139,10 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
             if (selection.canceled) {
               await api("/input/files/cancel", body);
             } else {
-              await native("uploadHostFiles", { ...body, selection: selection.fileSelection });
+              // The upload reaches the broker that the poll recorded as this request's owner.
+              await native("uploadHostFiles", { target: "desktop", id: request.id, selection: selection.fileSelection });
               await api("/input/files/finish", body);
-              status.current?.("所选文件已交给 Claude Desktop");
+              status.current?.("所选文件已交给应用，请在应用中确认上传结果");
             }
           } catch (error) {
             assertConnection(connection);
@@ -155,7 +168,7 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
             }
             await native("desktopFileAction", { id: request.id });
           } catch (error) {
-            if (!disposed) status.current?.(error.message);
+            if (!disposed) status.current?.(error.message, "error");
           }
         }
       } catch (error) {

@@ -278,12 +278,9 @@ func parseVLESSLink(line string) (map[string]any, error) {
 		p["tls"] = true
 	case "reality":
 		p["tls"] = true
-		if q.Get("pbk") == "" {
-			return nil, errors.New("VLESS Reality 分享链接缺少公钥")
+		if err := applyReality(p, q.Get("pbk"), q.Get("sid")); err != nil {
+			return nil, err
 		}
-		opts := map[string]any{"public-key": q.Get("pbk")}
-		setString(opts, "short-id", q.Get("sid"))
-		p["reality-opts"] = opts
 	default:
 		return nil, errors.New("VLESS 分享链接的安全层暂不支持；请改用 Clash/Mihomo YAML")
 	}
@@ -299,6 +296,17 @@ func parseVLESSLink(line string) (map[string]any, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// applyReality maps a VLESS link's REALITY public key and short ID.
+func applyReality(p map[string]any, publicKey, shortID string) error {
+	if publicKey == "" {
+		return errors.New("VLESS Reality 分享链接缺少公钥")
+	}
+	opts := map[string]any{"public-key": publicKey}
+	setString(opts, "short-id", shortID)
+	p["reality-opts"] = opts
+	return nil
 }
 
 var errVMessFormat = errors.New("VMess 分享链接不是 v2rayN 格式；请改用 Clash/Mihomo YAML")
@@ -447,18 +455,33 @@ func shadowrocketBool(v string) (bool, bool) {
 // HTTP/1.1 header camouflage over TCP, which Cage maps only for VMess.
 func (l *shadowrocketLink) apply(allowHTTP bool) error {
 	flags := map[string]bool{}
-	for _, k := range []string{"tls", "allowInsecure", "udp", "tfo", "mux", "xtls"} {
+	for _, k := range []string{"tls", "allowInsecure", "udp", "tfo", "mux"} {
 		v, ok := shadowrocketBool(l.q.Get(k))
 		if !ok {
 			return errShadowrocketParam
 		}
 		flags[k] = v
 	}
-	// Shadowrocket's mux and XTLS modes have no exact Mihomo equivalent.
-	if flags["mux"] || flags["xtls"] {
+	// Shadowrocket's mux has no exact Mihomo equivalent.
+	if flags["mux"] {
 		return errShadowrocketParam
 	}
 	p, q := l.p, l.q
+	// xtls=2 is Shadowrocket's XTLS Vision; its other XTLS modes have no
+	// Mihomo equivalent. pbk and sid are accepted for VLESS alone.
+	switch q.Get("xtls") {
+	case "", "0", "false":
+	case "2":
+		if p["type"] != "vless" || !flags["tls"] {
+			return errShadowrocketParam
+		}
+		p["flow"] = "xtls-rprx-vision"
+	default:
+		return errShadowrocketParam
+	}
+	if (q.Has("pbk") || q.Has("sid")) && !flags["tls"] {
+		return errShadowrocketParam
+	}
 	if flags["tls"] {
 		p["tls"] = true
 		setString(p, "servername", q.Get("peer"))
@@ -469,6 +492,11 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 			p["alpn"] = alpn
 		}
 		setString(p, "client-fingerprint", q.Get("fp"))
+		if q.Has("pbk") || q.Has("sid") {
+			if err := applyReality(p, q.Get("pbk"), q.Get("sid")); err != nil {
+				return err
+			}
+		}
 	}
 	// udp is only validated: import turns UDP off for every node.
 	if flags["tfo"] {
@@ -507,7 +535,7 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 }
 
 func parseShadowrocketVLESS(line string) (map[string]any, error) {
-	l, ok, err := parseShadowrocketLink(line, "vless")
+	l, ok, err := parseShadowrocketLink(line, "vless", "pbk", "sid")
 	if err != nil {
 		return nil, err
 	}

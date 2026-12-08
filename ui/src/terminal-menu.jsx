@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TerminalSquare } from "lucide-react";
 import { AgentIcon } from "./agent-icon";
 import { InlineSelect } from "./inline-select";
@@ -13,6 +13,7 @@ import {
 
 export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOfficialCLI, onClose, onSelect }) {
   const tr = useTranslation();
+  const accounts = useMemo(() => profiles.accounts?.filter(profile => !profile.browser_profile || profile.email) ?? null, [profiles.accounts]);
   const menu = useRef(null);
   const [configuring, setConfiguring] = useState(false);
   const [account, setAccount] = useState("auto");
@@ -81,24 +82,23 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
     if (!configuring) return;
     const next = reconcileTerminalAccount({
       account,
-      accounts: profiles.accounts,
+      accounts,
       manual: manualAccount.current,
     });
     if (next !== account) applyAccount(next);
-  }, [configuring, account, profiles.accounts, profiles.scheduling?.switch_policy]);
+  }, [configuring, account, accounts, profiles.scheduling?.switch_policy]);
   const configureCode = () => {
     if (!usesOfficialCLI) { onSelect("claude"); return; }
     manualAccount.current = false;
     manualHandoff.current = false;
-    applyAccount(defaultTerminalAccount(profiles.accounts));
+    applyAccount(defaultTerminalAccount(accounts));
     setConfiguring(true);
     void profiles.load();
   };
   if (configuring) {
-    const accounts = profiles.accounts || [];
-    const eligible = eligibleAutoAccounts(profiles.accounts);
-    const autoDisabled = autoSelectionUnavailable(profiles.accounts);
-    const sources = account === "auto" ? eligible : accounts.filter(a => a.id === account);
+    const eligible = eligibleAutoAccounts(accounts);
+    const autoDisabled = autoSelectionUnavailable(accounts);
+    const sources = account === "auto" ? eligible : (accounts || []).filter(a => a.id === account);
     const hasBackup = sources.some(a => a.handoff_group && eligible.some(other =>
       other.id !== a.id && other.handoff_group === a.handoff_group));
     const handoffNote = account === "login" ? "登录后按该账号的接续分组查找备用账号。"
@@ -109,7 +109,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
       <label>{tr("启动账号")}
         <InlineSelect inline aria-label={tr("启动账号")} value={account} disabled={busy} onValueChange={selectAccount}>
           <option value="auto" disabled={autoDisabled}>{tr("自动选择账号")}</option>
-          {(profiles.accounts || []).map(a => <option key={a.id} value={a.id}>
+          {(accounts || []).map(a => <option key={a.id} value={a.id}>
             {`#${String(a.number).padStart(2, "0")} ${a.label}${a.status === "ready" ? "" : " · " + tr("需要登录")}`}
           </option>)}
           <option value="login">{tr("在此终端登录")}</option>

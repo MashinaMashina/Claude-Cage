@@ -51,6 +51,10 @@ func incompleteExitSamples(hostIP string, hostErr error, terminal networkObserva
 // 503 responses from an upstream HTTP 503. Arbitrary strings are ignored.
 func diagnosticFailureDetail(obs networkObservation) string {
 	switch obs.Reason {
+	case "node.connect.timeout":
+		return "连接代理节点超时"
+	case "node.handshake.timeout":
+		return "与代理节点握手超时"
 	case "timeout":
 		return "内部检测超时"
 	case "tls_timeout":

@@ -45,6 +45,19 @@ func transferMountServer(t *testing.T, running bool, mounted string) *Server {
 	return s
 }
 
+func TestFailedAttachDiscardsStaleReadyWithoutStoppingEnvironment(t *testing.T) {
+	if _, err := os.Stat(sshExecutable()); err != nil {
+		t.Skip("OpenSSH unavailable")
+	}
+	s := transferMountServer(t, true, "current")
+	s.ready = true
+	// Missing local config makes OpenSSH exit 255 before any network traffic.
+	err := s.attach()
+	if err == nil || !strings.Contains(err.Error(), "SSH") || s.ready || !s.vmRunning() {
+		t.Fatalf("attach lost the connection evidence or changed the VM: ready=%t running=%t err=%v", s.ready, s.vmRunning(), err)
+	}
+}
+
 func TestTransferMountMigrationRequiresRestartAtEveryEntry(t *testing.T) {
 	for _, entry := range []string{"attach", "start", "vm-start"} {
 		t.Run(entry, func(t *testing.T) {

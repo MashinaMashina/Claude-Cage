@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -34,6 +35,9 @@ const cliOSCLimit = 512
 
 // A status can include a base64-encoded 2048-byte message and other fields.
 const cliStatusLimit = 4096
+
+// OSC 52 copies up to 2 MiB of text, the same limit as the workbench terminal.
+const cliClipboardLimit = 2 << 20
 
 func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 	if len(p.pending) > 0 {
@@ -181,8 +185,13 @@ func (p *cliScreen) appendOSC(b []byte) {
 	if p.oscDrop {
 		return
 	}
-	size := len(p.osc) + len(b)
-	if size > cliStatusLimit || (size > cliOSCLimit && !bytes.HasPrefix(p.osc, []byte("7501;"))) {
+	limit := cliOSCLimit
+	if bytes.HasPrefix(p.osc, []byte("7501;")) {
+		limit = cliStatusLimit
+	} else if bytes.HasPrefix(p.osc, []byte("52;")) {
+		limit = len("52;c;") + base64.StdEncoding.EncodedLen(cliClipboardLimit)
+	}
+	if len(p.osc)+len(b) > limit {
 		p.oscDrop = true
 		return
 	}
@@ -201,9 +210,10 @@ func (p *cliScreen) endOSC(out []byte, history bool, st string) []byte {
 	return out
 }
 
-// safeCLIOSC allows window titles (OSC 0/2) and Program Status (OSC 7501).
-// Title reports (CSI 21 t) stay blocked in safeCLICSI, so a title cannot be
-// echoed back as terminal input. Replayed history would announce stale states.
+// safeCLIOSC allows window titles (OSC 0/2), Program Status (OSC 7501) and
+// clipboard writes (OSC 52). Title reports (CSI 21 t) stay blocked in
+// safeCLICSI, so a title cannot be echoed back as terminal input. Replayed
+// history would announce stale states or overwrite the host clipboard.
 func safeCLIOSC(payload []byte, history bool) bool {
 	code, text, ok := bytes.Cut(payload, []byte{';'})
 	if !ok {
@@ -227,6 +237,15 @@ func safeCLIOSC(payload []byte, history bool) bool {
 			}
 		}
 		return true
+	case "52":
+		// Writes only: a "?" query would ask the host terminal to send its
+		// clipboard back to the guest.
+		selection, data, ok := bytes.Cut(text, []byte{';'})
+		if history || !ok || len(selection) > 1 || len(selection) == 1 && selection[0] != 'c' {
+			return false
+		}
+		decoded, err := base64.StdEncoding.DecodeString(string(data))
+		return err == nil && len(decoded) <= cliClipboardLimit && utf8.Valid(decoded)
 	}
 	return false
 }

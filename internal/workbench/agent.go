@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
@@ -64,15 +66,34 @@ func AgentOperations() []AgentOperation {
 	ops[len(ops)-1].InputSchema["properties"].(map[string]any)["patch"].(map[string]any)["properties"].(map[string]any)["exit_policy"] = object(map[string]string{"mode": "string", "scope": "string", "ip": "string", "country_code": "string", "region": "string", "city": "string"})
 	post("settings.restore", "Restore the saved previous settings and restart the environment; inspect status and obtain permission to interrupt work first", "/api/restore", object(nil))
 	get("proxy.status", "List source and node IDs without subscription URLs or node secrets", "/api/proxy")
-	proxy := from(proxyInput{})
-	// The operation name already selects the action.
-	delete(proxy["properties"].(map[string]any), "action")
-	for _, action := range []string{"import", "refresh", "edit", "edit-node", "delete", "select", "route", "restart", "stop"} {
-		post("proxy."+action, "Proxy operation; import creates a source from name plus content (the whole Clash/Mihomo YAML or share links) or url (HTTPS subscription), refresh updates an existing source (a local source needs new content and keeps node IDs by name), edit-node changes server/server_port of a local node only. Read state before retrying. select/route applies the route", "/api/proxy/"+action, proxy)
+	proxyFields := from(proxyInput{})["properties"].(map[string]any)
+	proxy := func(action, description string, required []string, optional ...string) map[string]any {
+		schema := object(nil)
+		properties := schema["properties"].(map[string]any)
+		for _, name := range slices.Concat(required, optional) {
+			properties[name] = proxyFields[name]
+		}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		post("proxy."+action, description, "/api/proxy/"+action, schema)
+		return schema
 	}
+	importSchema := proxy("import", "Create a source from a name and either Clash/Mihomo YAML, share links (content), or an HTTPS subscription (url). Check proxy.status before retrying.", []string{"name"}, "content", "url", "host_download", "interval_hours")
+	importSchema["anyOf"] = []map[string][]string{{"required": {"content"}}, {"required": {"url"}}}
+	proxy("refresh", "Refresh the source id from proxy.status. Local sources need new content. Use confirm_refresh with the reviewed job ID to confirm a conflicting update.", []string{"id"}, "content", "host_download", "confirm_refresh")
+	proxy("edit", "Edit a source by id from proxy.status. Supply its name, an optional subscription URL and the refresh interval in hours. Omitting the interval selects manual refresh.", []string{"id", "name"}, "url", "interval_hours")
+	proxy("edit-node", "Update a local node's server and port. Read both the source id and node_id from proxy.status.", []string{"id", "node_id", "server", "server_port"})
+	proxy("delete", "Remove the source identified by id from proxy.status.", []string{"id"})
+	proxy("select", "Select one exit by node_id. For multiple hops use proxy.route.", []string{"node_id"}, "port")
+	routeSchema := proxy("route", "Apply node_ids or structured hops in order from entry to final exit. The final hop must be a single node.", nil, "node_ids", "hops", "port")
+	routeSchema["oneOf"] = []map[string][]string{{"required": {"node_ids"}}, {"required": {"hops"}}}
+	routeSchema["examples"] = []map[string][]string{{"node_ids": {"relay-node-id", "exit-node-id"}}}
+	proxy("restart", "Restart the current proxy route, optionally changing its listening port.", nil, "port")
+	proxy("stop", "Stop the proxy and close external networking.", nil)
 	get("guest.options", "Whether the environment is new, and any installation an earlier version left unfinished", "/api/environment/guest-systems")
 	get("initialization.status", "Read initial setup state; desktop_active indicates desktop first-run onboarding is active", "/api/environment/initialization")
-	post("initialization.set", "action: begin, install, release or complete; release lets the agent start the environment while desktop first-run onboarding is open; complete requires verified readiness", "/api/environment/initialization", object(map[string]string{"action": "string"}))
+	post(agentInitializationRecovery, "action: begin, install, release or complete; release lets the agent start the environment while desktop first-run onboarding is open; complete requires verified readiness", "/api/environment/initialization", object(map[string]string{"action": "string"}))
 	post("environment.start", "Start or resume installation. Omit guest_system for an existing environment; returns state_conflict while desktop first-run onboarding is active unless initialization.set release was called", "/api/start", from(guestInstallRequest{}))
 	post("environment.stop", "Stop the environment and active terminals; preserves persistent data", "/api/stop", object(nil))
 	get("environment.versions", "Read installed component and tool versions", "/api/environment/versions")
@@ -82,7 +103,7 @@ func AgentOperations() []AgentOperation {
 	post("resources.set", "Save allocation={automatic,memory_gib,cpus}; send {} separately to apply and restart", "/api/environment/resources", object(map[string]string{"allocation": "object"}))
 	ops[len(ops)-1].InputSchema["properties"].(map[string]any)["allocation"] = object(map[string]string{"automatic": "boolean", "memory_gib": "integer", "cpus": "integer"})
 	get("storage.get", "Read storage location and migration prerequisites", "/api/environment/storage")
-	post("storage.set", "Migrate using the previous directory and has_environment value from storage.get; stops running tasks", "/api/environment/storage", object(map[string]string{"directory": "string", "previous": "string", "migrate": "boolean"}))
+	post("storage.set", "Choose a new storage directory. Copy directory, has_environment and missing from storage.get into previous, migrate and missing. Migration stops running tasks.", "/api/environment/storage", from(storageChangeRequest{}))
 	post("network.check", "Run existing safety checks; may reopen networking when checks pass", "/api/safety/check", object(nil))
 	post("network.pause", "Close external networking and persist pause intent", "/api/safety/close", object(nil))
 	post("project.open", "Grant access only to a user-authorized directory; add=true remembers the grant", "/api/projects/open", object(map[string]string{"workspace": "string", "add": "boolean", "activate": "boolean"}))
@@ -163,7 +184,11 @@ type AgentError struct {
 
 func (e *AgentError) Error() string { return e.Message }
 
-const accountMissingRecovery = "account-missing"
+const (
+	accountMissingRecovery      = "account-missing"
+	agentCapabilitiesRecovery   = "capabilities"
+	agentInitializationRecovery = "initialization.set"
+)
 
 // agentResponseError maps a controller response. Its recovery header names a
 // more specific next step than the status code alone.
@@ -290,7 +315,7 @@ func AgentCall(ctx context.Context, configPath, operation string, input json.Raw
 	return AgentCallTarget(ctx, configPath, AgentTarget{}, operation, input)
 }
 
-func agentValidateInput(input json.RawMessage, schema map[string]any) error {
+func agentValidateInput(input json.RawMessage, op AgentOperation) error {
 	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
@@ -298,10 +323,10 @@ func agentValidateInput(input json.RawMessage, schema map[string]any) error {
 	if json.Unmarshal(input, &value) != nil || value == nil {
 		return &AgentError{Code: "invalid_input", Message: "Expected one JSON object.", NextAction: "capabilities"}
 	}
-	properties := schema["properties"].(map[string]any)
+	properties := op.InputSchema["properties"].(map[string]any)
 	for key := range value {
 		if _, ok := properties[key]; !ok {
-			return &AgentError{Code: "invalid_input", Message: "Unknown input field; read the operation's input_schema.", NextAction: "capabilities"}
+			return &AgentError{Code: "invalid_input", Message: "Unknown input field for " + op.Name + ". " + op.Description, NextAction: "capabilities"}
 		}
 	}
 	return nil
@@ -418,6 +443,14 @@ func lockedJob(job Job) lockedAgentJob {
 	return view
 }
 
+var agentOperationNames = sync.OnceValue(func() map[string]bool {
+	names := map[string]bool{}
+	for _, op := range AgentOperations() {
+		names[op.Name] = true
+	}
+	return names
+})
+
 func agentRedact(data string) string {
 	var value any
 	if json.Unmarshal([]byte(data), &value) != nil {
@@ -456,6 +489,7 @@ func (s *Server) agentSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if home, ok := in.Patch["browser_home_url"]; ok && !in.DryRun {
 		if len(in.Patch) != 1 {
+			w.Header().Set("X-Cage-Recovery", "browser.preferences.set")
 			http.Error(w, "Change browser_home_url through browser.preferences.set separately from environment settings", 400)
 			return
 		}

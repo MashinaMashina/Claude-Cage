@@ -225,6 +225,32 @@ test('unsigned Windows fallback retains its version and unsigned status', async 
   assert.equal(platforms.windows.unsigned, true);
 });
 
+test('website CLI syncs a complete tag from its public manifest when release history is rate limited', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cage-complete-tag-'));
+  const release = versionedFixture('0.2.5', [0, 1, 2, 3, 4]);
+  const manifest = sums(release);
+  const mock = join(directory, 'limited-fetch.mjs');
+  writeFileSync(mock, `
+    globalThis.fetch = async (url, options) => {
+      if (options.headers.Authorization) throw new Error('Unexpected credentials');
+      if (url.startsWith('https://api.github.com/')) {
+        return new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+      }
+      if (url.endsWith('/SHA256SUMS')) return new Response(${JSON.stringify(manifest)});
+      if (options.method === 'HEAD') return new Response(null, { headers: { 'content-length': '100' } });
+      throw new Error('Unexpected request: ' + url);
+    };
+  `);
+  try {
+    const output = join(directory, 'release.json');
+    const result = spawnSync(process.execPath, ['--import', mock, fileURLToPath(new URL('./sync-release.mjs', import.meta.url)), '--tag', release.tag_name, '--output', output], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const metadata = JSON.parse(readFileSync(output, 'utf8'));
+    assert.deepEqual(metadata.platforms, platformMetadata(release, manifest));
+    assert.equal(Object.keys(metadata.platforms).length, 5);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('website CLI discovers paginated releases and pins fallbacks to the requested release or older', () => {
   const directory = mkdtempSync(join(tmpdir(), 'cage-platform-fallback-'));
   const latest = versionedFixture('0.3.0', [0]); latest.published_at = '2026-11-14T00:00:00Z';

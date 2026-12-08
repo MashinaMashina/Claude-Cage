@@ -39,20 +39,22 @@ type GateCounters struct {
 }
 
 type GateStatus struct {
-	Epoch          uint64        `json:"epoch"`
-	PolicyVerified bool          `json:"policy_verified"`
-	Policy         string        `json:"policy"`
-	RunID          string        `json:"run_id"`
-	CheckID        string        `json:"check_id,omitempty"`
-	CheckStartedAt time.Time     `json:"check_started_at,omitempty"`
-	Configuration  string        `json:"configuration"`
-	Mode           string        `json:"mode"`
-	Fault          bool          `json:"fault"`
-	Until          time.Time     `json:"until"`
-	Reason         string        `json:"reason,omitempty"`
-	Counters       GateCounters  `json:"counters"`
-	Connections    int           `json:"connections"`
-	Report         *SafetyReport `json:"report,omitempty"`
+	ChangedAt             time.Time     `json:"changed_at,omitzero"`
+	SupportsObservedClose bool          `json:"supports_observed_close,omitempty"`
+	Epoch                 uint64        `json:"epoch"`
+	PolicyVerified        bool          `json:"policy_verified"`
+	Policy                string        `json:"policy"`
+	RunID                 string        `json:"run_id"`
+	CheckID               string        `json:"check_id,omitempty"`
+	CheckStartedAt        time.Time     `json:"check_started_at,omitempty"`
+	Configuration         string        `json:"configuration"`
+	Mode                  string        `json:"mode"`
+	Fault                 bool          `json:"fault"`
+	Until                 time.Time     `json:"until"`
+	Reason                string        `json:"reason,omitempty"`
+	Counters              GateCounters  `json:"counters"`
+	Connections           int           `json:"connections"`
+	Report                *SafetyReport `json:"report,omitempty"`
 }
 
 // EgressGate is owned by the hostagent, not by the guest or browser UI.
@@ -146,6 +148,7 @@ func (g *EgressGate) Status() GateStatus {
 		expired = g.transitionLocked(GateClosed, false, "检查或监测授权已到期")
 	}
 	s := g.state
+	s.SupportsObservedClose = true
 	s.Epoch = g.epoch
 	s.PolicyVerified = g.raw.Allows("tcp", netip.MustParseAddrPort("1.1.1.1:443")) &&
 		!g.raw.Allows("udp", netip.MustParseAddrPort("1.1.1.1:3478")) &&
@@ -206,6 +209,7 @@ func (g *EgressGate) transitionLocked(mode string, fault bool, reason string) []
 	}
 	g.epoch++
 	g.epochContext, g.cancel = context.WithCancel(context.Background())
+	g.state.ChangedAt = time.Now().UTC()
 	g.state.Mode, g.state.Fault, g.state.Reason = mode, fault, reason
 	g.leaseDeadline = time.Time{}
 	g.state.Until = time.Time{}
@@ -233,6 +237,20 @@ func (g *EgressGate) Close(reason string) {
 	closeGateConnections(connections)
 }
 
+// closeObserved revokes only the authorization sampled by the controller.
+// An expired lease owns its own closure reason and recovery generation.
+func (g *EgressGate) closeObserved(runID, configuration string, epoch uint64, reason string) bool {
+	g.mu.Lock()
+	if runID != g.state.RunID || configuration != g.state.Configuration || !g.validLocked(epoch) {
+		g.mu.Unlock()
+		return false
+	}
+	connections := g.transitionLocked(GateClosed, false, reason)
+	g.mu.Unlock()
+	closeGateConnections(connections)
+	return true
+}
+
 func (g *EgressGate) BeginCheck() error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -249,8 +267,14 @@ func (g *EgressGate) BeginCheck() error {
 	return nil
 }
 
-func (g *EgressGate) SetFault(fault bool) error {
+func (g *EgressGate) SetFault(fault bool) error { return g.setFault(fault, nil) }
+
+func (g *EgressGate) setFault(fault bool, expectedEpoch *uint64) error {
 	g.mu.Lock()
+	if expectedEpoch != nil && !g.validLocked(*expectedEpoch) {
+		g.mu.Unlock()
+		return ErrObservationSuperseded
+	}
 	if g.state.Mode != GateChecking || !g.validLocked(g.epoch) {
 		g.mu.Unlock()
 		return ErrGateClosed

@@ -60,6 +60,8 @@ $savedGoOS, $savedGoArch, $savedCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 Push-Location $repository
 try {
+    # Collecting licenses copies into this stage near the end of the build.
+    Assert-NodeFileCopy $node $repository (Join-Path $stage 'node-copy-check')
     $sdk = (Get-Content -LiteralPath 'global.json' -Raw | ConvertFrom-Json).sdk.version
     try { $actualSdk = (& $dotnet '--version' | Select-Object -Last 1) }
     catch { throw "Install .NET SDK $sdk from global.json before building. $($_.Exception.Message)" }
@@ -145,6 +147,30 @@ try {
     foreach ($serverFile in @('sshd.exe', 'sshd-session.exe', 'sshd-auth.exe', 'install-sshd.ps1', 'uninstall-sshd.ps1')) {
         Remove-Item -LiteralPath (Join-Path $sshTarget $serverFile) -Force -ErrorAction SilentlyContinue
     }
+    # Windows 10's inbox conhost drops fullscreen mouse tracking. The DLL
+    # hosts OpenConsole.exe only when that executable sits beside it. A
+    # missing or unsigned file fails the build. At runtime, Windows 10
+    # fails the terminal instead of falling back to the inbox host.
+    $conptyArchive = Get-VerifiedDependency $dependencies.conpty $DependencyCache
+    $conptyStage = Join-Path $stage 'conpty'
+    Expand-BuildArchive $conptyArchive $conptyStage $sevenZip
+    $conptyDLL = Join-Path $conptyStage 'runtimes/win-x64/native/conpty.dll'
+    $conptyConsole = Join-Path $conptyStage 'build/native/runtimes/x64/OpenConsole.exe'
+    foreach ($file in @($conptyDLL, $conptyConsole)) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "ConPTY archive lacks $file" }
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "ConPTY file is not signed by Microsoft: $file ($($signature.Status))"
+        }
+    }
+    $conptyTarget = Join-Path $resources 'runtime/conpty'
+    New-Item -ItemType Directory -Path $conptyTarget -Force | Out-Null
+    Copy-Item -LiteralPath $conptyDLL -Destination (Join-Path $conptyTarget 'conpty.dll')
+    Copy-Item -LiteralPath $conptyConsole -Destination (Join-Path $conptyTarget 'OpenConsole.exe')
+    $conptyNotices = Join-Path $resources 'licenses/conpty'
+    New-Item -ItemType Directory -Path $conptyNotices -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repository 'packaging/windows/conpty-license.txt') -Destination (Join-Path $conptyNotices 'LICENSE')
+    [IO.File]::WriteAllText((Join-Path $conptyNotices 'NOTICE'), "Microsoft Windows Console ConPTY $($dependencies.conpty.version), unmodified separate binaries.`nSource: $($dependencies.conpty.source)`nLicense: MIT. The text is the Windows Terminal LICENSE.`nOpenConsole.exe is installed beside conpty.dll. Windows 10 requires this pair and fails the terminal if it is missing or cannot be loaded; it does not fall back to the inbox console host. Windows 11 and later keep the system host. macOS and Linux do not ship these binaries because those hosts use a POSIX PTY.`n")
     $qemuArchive = Get-VerifiedDependency $dependencies.qemu $DependencyCache
     $qemuTarget = [IO.Path]::GetFullPath((Join-Path $resources 'runtime/qemu'))
     Expand-BuildArchive $qemuArchive $qemuTarget $sevenZip

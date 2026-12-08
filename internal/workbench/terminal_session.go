@@ -21,6 +21,7 @@ type terminalPTY interface {
 }
 
 type terminalSession struct {
+	programStatus         terminalProgramStatus
 	backgroundLogin       bool
 	mu                    sync.Mutex
 	id, title             string
@@ -333,6 +334,9 @@ func (t *terminalSession) read() {
 		n, err := t.file.Read(buffer)
 		if n > 0 {
 			t.mu.Lock()
+			if t.programStatus.id != "" {
+				t.programStatus.observe(buffer[:n], time.Now())
+			}
 			if t.kind != "claude-login" {
 				t.recordOutputLocked(buffer[:n])
 			}

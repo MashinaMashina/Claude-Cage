@@ -135,6 +135,7 @@ export function hopCandidateIDs(hop, hops, sources, usableIDs) {
     const src = (sources || []).find((s) => s.id === hop.source_id);
     if (!src) return [];
     return (src.nodes || [])
+      .filter((n) => hop !== hops[0] || !n.relay_required)
       .map((n) => n.id)
       .filter((id) => usableIDs.has(id) && !fixed.has(id));
   }
@@ -176,7 +177,7 @@ export function sourceUsableRelayCount(source, hops, targetIndex, usableIDs, all
   const otherClaimed = nodesClaimedByOtherHops(hops, targetIndex, allSources, usableIDs);
   let count = 0;
   for (const n of source.nodes || []) {
-    if (usableIDs.has(n.id) && !otherFixed.has(n.id) && !otherClaimed.has(n.id)) {
+    if ((targetIndex !== 0 || !n.relay_required) && usableIDs.has(n.id) && !otherFixed.has(n.id) && !otherClaimed.has(n.id)) {
       count++;
     }
   }
@@ -276,6 +277,13 @@ export function validateRouteHops(hops, sources, usableIDs) {
         continue;
       }
       for (const id of validIDs) relayClaimed.add(id);
+    }
+  }
+  const first = hops[0];
+  if (!first.source_id) {
+    const ids = new Set(first.kind === "node" ? [first.node_id] : first.node_ids);
+    if (sources.some((src) => src.nodes.some((node) => ids.has(node.id) && node.relay_required))) {
+      issuesByHop[0] = "relay-required";
     }
   }
   const firstInvalidHop = issuesByHop.findIndex(Boolean);

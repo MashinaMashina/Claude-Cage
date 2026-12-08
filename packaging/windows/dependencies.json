@@ -18,6 +18,15 @@
     "algorithm": "SHA256",
     "hash": "e7c596b37ff27ec487d19b1920f73e0c97a78067ea35766530ee9659ade72711"
   },
+  "conpty": {
+    "version": "1.25.261109001",
+    "file": "Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg",
+    "url": "https://www.nuget.org/api/v2/package/Microsoft.Windows.Console.ConPTY/1.25.261109001",
+    "algorithm": "SHA256",
+    "hash": "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09",
+    "source": "https://github.com/microsoft/terminal",
+    "license": "MIT"
+  },
   "openssh": {
     "version": "10.4.0.0p1-Preview",
     "file": "OpenSSH-Win64.zip",

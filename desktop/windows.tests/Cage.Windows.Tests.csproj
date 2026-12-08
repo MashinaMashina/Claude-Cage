@@ -28,9 +28,11 @@
     <Compile Include="../windows/SharedClipboard.cs" Link="SharedClipboard.cs" />
     <Compile Include="../windows/TrayMenu.cs" Link="TrayMenu.cs" />
     <Compile Include="../windows/WindowChrome.cs" Link="WindowChrome.cs" />
+    <Compile Include="../windows/SingleInstance.cs" Link="SingleInstance.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(WindowsNativeInputTests)' != 'true'">
     <Compile Remove="NativeInputTests.cs" />
     <Compile Remove="TrayMenuTests.cs" />
+    <Compile Remove="SingleInstanceTests.cs" />
   </ItemGroup>
 </Project>

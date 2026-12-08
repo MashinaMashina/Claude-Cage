@@ -191,9 +191,10 @@ func TestLimaLifecycle(t *testing.T) {
 		t.Errorf("MaxName = %d: the test's Lima home is long, it should be less than 76", m)
 	}
 
-	proj := t.TempDir()
+	// Spelled as agent-vm spells a share: C:/x on Windows, /c/x in the guest.
+	proj := paths.Host(t.TempDir())
 	off := false
-	mounts := []Mount{{Location: proj, MountPoint: proj, Writable: true,
+	mounts := []Mount{{Location: proj, MountPoint: paths.Guest(proj), Writable: true,
 		SSHFS: &SSHFS{SFTPDriver: "builtin", Cache: &off, ReadonlyNames: []string{".git", ".hg"}}}}
 	rev := ReverseSSHFS
 	port := 23456
@@ -210,9 +211,13 @@ func TestLimaLifecycle(t *testing.T) {
 
 	// A path Lima reads as written; those it would read as another (a Go
 	// template, what JSON escapes) refused, nothing written.
-	amp := filepath.Join(t.TempDir(), "R&D <x>")
+	name := "R&D <x>"
+	if runtime.GOOS == "windows" {
+		name = "R&D x" // Windows file names cannot hold < or >.
+	}
+	amp := paths.Host(filepath.Join(t.TempDir(), name))
 	os.MkdirAll(amp, 0o755)
-	withAmp := []Mount{{Location: amp, MountPoint: amp, Writable: true, SSHFS: &SSHFS{SFTPDriver: "builtin", ReadonlyNames: []string{".git", "a&b"}}}}
+	withAmp := []Mount{{Location: amp, MountPoint: paths.Guest(amp), Writable: true, SSHFS: &SSHFS{SFTPDriver: "builtin", ReadonlyNames: []string{".git", "a&b"}}}}
 	if err := l.Edit(ctx, "p-12345678", Settings{Mounts: &withAmp}); err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +276,8 @@ func TestLimaLifecycle(t *testing.T) {
 	}
 
 	// Never started with a share not confined to its folder.
-	plain := []Mount{{Location: proj, Writable: true}}
-	builtin := []Mount{{Location: proj, Writable: true, SSHFS: &SSHFS{SFTPDriver: "builtin"}}}
+	plain := []Mount{{Location: proj, MountPoint: paths.Guest(proj), Writable: true}}
+	builtin := []Mount{{Location: proj, MountPoint: paths.Guest(proj), Writable: true, SSHFS: &SSHFS{SFTPDriver: "builtin"}}}
 	for _, set := range []Settings{{Mounts: &plain, MountType: &rev}, {Mounts: &builtin, MountType: &def}} {
 		if err := l.Edit(ctx, "p-12345678", set); err != nil {
 			t.Fatal(err)
@@ -383,6 +388,71 @@ func TestLimaEphemeralPorts(t *testing.T) {
 	l.Start(ctx, "p-12345678", io.Discard)
 	if after, _ := os.ReadFile(y); string(after) != string(before) || strings.Count(string(after), "ignore: true") != 4 {
 		t.Errorf("rewritten:\n%s", after)
+	}
+}
+
+func TestCageLimaStartKeepsOnlyExplicitTCPAndUDPForwards(t *testing.T) {
+	ctx := t.Context()
+	l := newTestLima(t)
+	mounts := []Mount{{Location: t.TempDir(), Writable: true}}
+	rev := ReverseSSHFS
+	const name = "p-12345678"
+	// A pre-existing VM with an explicit developer port. An unconfined mount
+	// lets Start apply its compatibility settings without booting a VM in CI.
+	if err := l.Create(ctx, name, "template:debian-13", Settings{Mounts: &mounts, MountType: &rev}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	yamlPath := filepath.Join(os.Getenv("LIMA_HOME"), name, "lima.yaml")
+	original, err := os.ReadFile(yamlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(yamlPath, append(original, "\nportForwards:\n- guestPort: 3000\n  hostPort: 3300\n  proto: tcp\n"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(cage.ConfigEnv, configPath)
+	if err := l.Start(ctx, name, io.Discard); !errors.Is(err, ErrUnconfined) {
+		t.Fatalf("start: %v", err)
+	}
+	inst, err := l.inspect(ctx, name)
+	if err != nil || inst.Config == nil {
+		t.Fatalf("inspect %s: %v", name, err)
+	}
+	defaultForward := limatype.PortForward{}
+	limayaml.FillPortForwardDefaults(&defaultForward, inst.Dir, inst.Config.User, inst.Param)
+	var got []events.PortForwardEvent
+	fw := portfwd.NewPortForwarder(append(inst.Config.PortForwards, defaultForward), false, false, func(ev *events.PortForwardEvent) { got = append(got, *ev) })
+	defer fw.Close()
+	for _, port := range []*api.IPPort{
+		{Protocol: "tcp", Ip: "127.0.0.1", Port: 15900},
+		{Protocol: "tcp", Ip: "::1", Port: 18500},
+		{Protocol: "tcp", Ip: "0.0.0.0", Port: 8080},
+		{Protocol: "udp", Ip: "::", Port: 3000},
+	} {
+		got = nil
+		fw.OnEvent(ctx, nil, &api.Event{AddedLocalPorts: []*api.IPPort{port}})
+		if len(got) != 1 || got[0].Type != events.PortForwardEventNotForwarding {
+			t.Errorf("implicitly forwarded %v: %+v", port, got)
+		}
+	}
+	got = nil
+	fw.OnEvent(ctx, nil, &api.Event{AddedLocalPorts: []*api.IPPort{{Protocol: "tcp", Ip: "127.0.0.1", Port: 3000}}})
+	if len(got) != 1 || got[0].HostAddr != "127.0.0.1:3300" {
+		t.Fatalf("explicit forward was lost: %+v", got)
+	}
+	before, err := os.ReadFile(yamlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Start(ctx, name, io.Discard); !errors.Is(err, ErrUnconfined) {
+		t.Fatalf("repeat start: %v", err)
+	}
+	if after, err := os.ReadFile(yamlPath); err != nil || string(after) != string(before) {
+		t.Fatalf("repeat start rewrote forwarding rules: %v", err)
 	}
 }
 

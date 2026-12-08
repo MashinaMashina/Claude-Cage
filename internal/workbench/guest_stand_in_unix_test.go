@@ -5,11 +5,14 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,6 +101,44 @@ func TestTokenUsageAndToolsEntryNeedOnlyAGuest(t *testing.T) {
 	}
 	if guest.runs != 3 {
 		t.Fatal(fmt.Sprint("scripts run: ", guest.runs))
+	}
+}
+
+// Drive the plugin page handler and the same profile writer used at startup.
+func TestHostModeSwitchPublishesClientPermissions(t *testing.T) {
+	s := testServer(t)
+	guest := newLocalGuest(t)
+	s.preferences.HostPluginsOff = hostCommandsPlugin
+	change := func(body string) map[string][]string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.setHostTools(w, trustedPluginRequest(s, "POST", "/api/host-tools", body))
+		if w.Code != 200 {
+			t.Fatalf("plugin page: %s", w.Body.String())
+		}
+		if err := s.applyHostToolsConfig(t.Context(), guest, "test-token"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(guest.home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct{ Permissions map[string][]string }
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			t.Fatal(err)
+		}
+		return settings.Permissions
+	}
+	p := change(`{"enabled":true,"plugin":"commands","on":true,"always":true}`)
+	if len(p["allow"]) != 0 || !slices.Equal(p["deny"], []string{"mcp__terminal__run_in_terminal"}) {
+		t.Fatalf("client did not get the scope confirmed on the plugin page: %v", p)
+	}
+	p = change(`{"plugin":"commands","always":false}`)
+	if len(p["allow"]) != 0 || !slices.Equal(p["deny"], []string{"mcp__terminal__run_in_terminal"}) {
+		t.Fatalf("ask mode did not restore per-call approval: %v", p)
+	}
+	if p = change(`{"plugin":"commands","on":false}`); len(p) != 0 {
+		t.Fatalf("host mode off left client rules: %v", p)
 	}
 }
 

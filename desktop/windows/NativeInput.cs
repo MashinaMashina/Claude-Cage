@@ -212,7 +212,9 @@ internal sealed class NativeInput : TextBox
 
     private void ReleaseKeys()
     {
-        foreach (var value in held.Values) publish(new(value) { ["kind"] = "keyup", ["repeat"] = false });
+        // Interrupted releases let the page drop an Alt it has not sent yet,
+        // so Alt+Tab does not reach the guest as a lone Alt press.
+        foreach (var value in held.Values) publish(new(value) { ["kind"] = "keyup", ["repeat"] = false, ["interrupted"] = true });
         held.Clear();
     }
 

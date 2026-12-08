@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,19 +129,9 @@ func TestProxyDelayBatchBoundsConcurrencyAndKeepsSelection(t *testing.T) {
 // the targets each request asked for are recorded in order.
 func fakeDelayCore(t *testing.T, profile string, reply map[string]int) func() []string {
 	t.Helper()
-	socket := managedproxy.Socket(profile)
-	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(filepath.Dir(socket)) })
-	_ = os.Remove(socket)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal("listen on test control socket:", err)
-	}
 	var mu sync.Mutex
 	var asked []string
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveDelayCore(t, profile, func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/proxies/") || !strings.HasSuffix(r.URL.Path, "/delay") {
 			// Readiness checks find no usable core; only delay calls are faked.
 			w.WriteHeader(http.StatusNotFound)
@@ -159,14 +150,34 @@ func fakeDelayCore(t *testing.T, profile string, reply map[string]int) func() []
 			return
 		}
 		w.WriteHeader(status)
-	})}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = server.Close() })
+	})
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), asked...)
 	}
+}
+
+func serveDelayCore(t *testing.T, profile string, handler http.HandlerFunc) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if _, err := managedproxy.WindowsSocket(profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket := managedproxy.Socket(profile)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Dir(socket)) })
+	_ = os.Remove(socket)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal("listen on test control socket:", err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
 }
 
 func TestProxyDelayFallsBackOnlyWhenTargetTimesOut(t *testing.T) {

@@ -60,9 +60,11 @@ jobs:
           brew upgrade glib gettext pcre2
       # The runtime build is incremental inside _output/intel-runtime. The key
       # names only what changes its compiled files: the build script (with its
-      # pinned source hashes), the SDK, the compiler, Python's minor version and
-      # the Homebrew packages QEMU links or builds with. Runner image updates
-      # that touch nothing else keep the cache.
+      # pinned source hashes), the Intel-only QEMU patches, the SDK, the
+      # compiler, Python's minor version and the Homebrew packages QEMU links
+      # or builds with. Runner image updates that touch nothing else keep the
+      # cache. The build script also stamps the source tree and build
+      # directory with the patch set, so a stale cache is rebuilt, not reused.
       - name: Describe the Intel runtime build inputs
         id: runtime-inputs
         run: |
@@ -81,7 +83,7 @@ jobs:
         id: runtime-cache
         with:
           path: _output/intel-runtime
-          key: intel-runtime-${{ hashFiles('scripts/build-intel-macos-runtime.sh') }}-${{ steps.runtime-inputs.outputs.digest }}
+          key: intel-runtime-${{ hashFiles('scripts/build-intel-macos-runtime.sh', 'patches/qemu-intel-macos/**') }}-${{ steps.runtime-inputs.outputs.digest }}
       - name: Build the macOS application without release credentials
         env:
           CAGE_SIGNING_IDENTITY: '-'
@@ -94,6 +96,10 @@ jobs:
         with:
           path: _output/intel-runtime
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      # Controlled regression for #1423 against the patched tree the runtime
+      # was just compiled from; it uses a fake hypervisor, not a guest.
+      - name: Intel HVF mapping lifecycle
+        run: bash scripts/test-intel-hvf-mapping.sh _output/intel-runtime/source/qemu-11.1.3
       - name: Workbench checks
         run: |
           npm run --prefix ui lint
@@ -142,6 +148,15 @@ jobs:
           for firmware in linuxboot_dma.bin multiboot_dma.bin pvh.bin; do
             test -s "$runtime/share/qemu/$firmware"
           done
+      - name: Verify the build scripts shipped with the Intel runtime
+        run: |
+          cache="$PWD/_output/intel-runtime"
+          cd _output/Cage.app/Contents/Resources/intel-macos/licenses/sources
+          source scripts/build-intel-macos-runtime.sh
+          qemu_source_identity "$QEMU_ARCHIVE_SHA256" "$INTEL_QEMU_PATCH_DIR" | cmp - "$cache/build/.cage-qemu-patches"
+          cd scripts
+          test -s package-intel-macos-runtime.py
+          python3 -B -c 'import sys; from intel_qemu_patches import built_patches; built_patches(*sys.argv[1:])' "$cache" "$QEMU_ARCHIVE_SHA256"
       - name: Archive a complete development App with executable permissions
         if: ${{ !inputs.release }}
         run: |

@@ -199,6 +199,10 @@ func TestBrowserClientLogsAllowlistedReasonOnly(t *testing.T) {
 	if _, err := client.request(context.Background(), "token", http.MethodPost, "/audit", []byte(`{}`)); err == nil {
 		t.Fatal("expected audit error for unknown reason")
 	}
+	guest.Close()
+	if _, err := client.request(t.Context(), "token", http.MethodGet, "/health?request=private-query-value", nil); err == nil {
+		t.Fatal("expected transport error after guest shutdown")
+	}
 
 	log, err := os.ReadFile(filepath.Join(profile, "logs", "events.jsonl"))
 	if err != nil {
@@ -208,7 +212,10 @@ func TestBrowserClientLogsAllowlistedReasonOnly(t *testing.T) {
 	if !strings.Contains(text, "operation=/audit http=400 reason=Failed to open new tab - no browser is open") {
 		t.Fatalf("missing allowlisted diagnostic reason: %s", text)
 	}
-	if strings.Contains(text, "private.example") || strings.Contains(text, "secret-token") {
-		t.Fatalf("unrecognized guest error leaked into diagnostics log: %s", text)
+	if !strings.Contains(text, "operation=/health transport=") {
+		t.Fatalf("missing transport diagnostic: %s", text)
+	}
+	if strings.Contains(text, "private.example") || strings.Contains(text, "secret-token") || strings.Contains(text, "private-query-value") {
+		t.Fatalf("guest error or request detail leaked into diagnostics log: %s", text)
 	}
 }

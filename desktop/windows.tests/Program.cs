@@ -38,6 +38,7 @@ if (args is ["--app-updater-only"]) return;
 #if WINDOWS
 NativeInputTests.Run();
 TrayMenuTests.Run();
+await SingleInstanceTests.Run();
 // Use an in-memory data object to leave the developer's clipboard intact.
 using (var preview = new System.Drawing.Bitmap(2, 2))
 {
@@ -361,9 +362,9 @@ try
         var executable = Path.Combine(nativeResources, "cage.exe");
         File.Copy(Environment.ProcessPath!, executable, true);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(executable, File.GetUnixFileMode(Environment.ProcessPath!));
-        var release = Path.Combine(integration, "smoke-release");
-        using (var owned = System.Diagnostics.Process.Start(Backend.StartInfo(executable, "smoke-wait", release))!)
+        async Task CheckSmokeShutdown(string release, bool throughJunction)
         {
+            using var owned = System.Diagnostics.Process.Start(Backend.StartInfo(executable, "smoke-wait", release))!;
             var record = Path.Combine(Backend.Root, "control.json");
             Directory.CreateDirectory(Backend.Root);
             var controllers = new List<System.Diagnostics.Process>();
@@ -376,6 +377,9 @@ try
                 File.WriteAllText(record, System.Text.Json.JsonSerializer.Serialize(new { pid = owned.Id }));
                 controllers = Backend.CaptureSmokeControllers();
                 Check(controllers.Count == 1 && !controllers[0].HasExited, "smoke did not pin its live controller");
+                if (throughJunction)
+                    Check(!string.Equals(Backend.ProcessImage(controllers[0]), Backend.Executable, StringComparison.OrdinalIgnoreCase),
+                        "junction fixture did not make the kernel report a different image path");
                 var exit = controllers[0].WaitForExitAsync();
                 Check(!exit.IsCompleted, "smoke considered a still-running controller stopped");
                 File.WriteAllText(release, "release owned child");
@@ -390,7 +394,44 @@ try
                 File.Delete(record);
             }
         }
+        await CheckSmokeShutdown(Path.Combine(integration, "smoke-release"), throughJunction: false);
         Console.WriteLine("Windows smoke shutdown: actual controller handle pinned, foreign executable rejected, process exit observed.");
+        if (OperatingSystem.IsWindows())
+        {
+            // A package smoke test can run the app through an NTFS directory
+            // junction. The controller's kernel image path then resolves the
+            // junction while Backend.Executable keeps the junction spelling.
+            var junctionTarget = nativeResources + "-junction-target";
+            Directory.Move(nativeResources, junctionTarget);
+            try
+            {
+                var other = Path.Combine(integration, "other-backend", "cage.exe");
+                Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+                File.Copy(Path.Combine(junctionTarget, "cage.exe"), other);
+                var mklink = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    WorkingDirectory = AppContext.BaseDirectory,
+                };
+                foreach (var argument in new[] { "/d", "/c", "mklink", "/J", "resources", "resources-junction-target" }) mklink.ArgumentList.Add(argument);
+                using (var link = System.Diagnostics.Process.Start(mklink)!)
+                {
+                    var errors = link.StandardError.ReadToEndAsync();
+                    var output = await link.StandardOutput.ReadToEndAsync();
+                    await link.WaitForExitAsync();
+                    if (link.ExitCode != 0 || !File.GetAttributes(nativeResources).HasFlag(FileAttributes.ReparsePoint))
+                        throw new IOException("fixture could not create a directory junction: " + output + await errors);
+                }
+                Check(!Backend.SameFile(other, executable), "smoke accepted a different file with the same name and contents");
+                await CheckSmokeShutdown(Path.Combine(integration, "junction-smoke-release"), throughJunction: true);
+            }
+            finally
+            {
+                // Non-recursive deletion removes only the junction itself.
+                if (Directory.Exists(nativeResources)) Directory.Delete(nativeResources);
+                Directory.Move(junctionTarget, nativeResources);
+            }
+            Console.WriteLine("Windows smoke shutdown through NTFS junction: same executable accepted by file identity, foreign executable rejected.");
+        }
         var retryAt = DateTimeOffset.UtcNow.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
         Directory.CreateDirectory(Backend.Root);
         Environment.SetEnvironmentVariable("CAGE_UPDATE_RETRY_AT", retryAt);

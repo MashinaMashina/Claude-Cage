@@ -212,13 +212,16 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 		switch strings.TrimSpace(string(state)) {
 		case "inactive", "failed":
 		default:
+			if a.BrowserProfile {
+				return list, errors.New("请先关闭账号浏览器和 Desktop。")
+			}
 			return list, errors.New("请先关闭该账号的 Desktop，再撤销添加")
 		}
 	}
 	if a.DesktopInstanceID != "" {
 		delete(list.DesktopLabels, a.DesktopInstanceID)
 	}
-	guestID := a.guestID()
+	guestID, node := a.guestID(), a.ProxyNodeID
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(a claudeAccount) bool { return a.ID == id })
 	if list.desktopCount() == 0 {
 		list.DefaultDesktopRemoved = false
@@ -227,6 +230,9 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if err == nil {
 		delete(m.attempted, id)
 		discard = guestID
+		if node != "" {
+			s.stopAccountNetworkLink(id)
+		}
 	}
 	return list, err
 }
@@ -244,7 +250,7 @@ func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string)
 			return
 		}
 		discard = func(ctx context.Context, id string) error {
-			_, err := s.guest(ctx, "exec /usr/local/bin/cage-claude-account discard-login "+id)
+			_, err := s.guest(ctx, "exec /usr/local/libexec/claude-account discard-login "+id)
 			return err
 		}
 	}
@@ -313,21 +319,14 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 	if s.accountDesktopsSupported() && s.vmRunning() {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		desktopID := a.DesktopInstanceID
-		if desktopID == "" {
-			desktopID = a.ID
-		}
-		unit := "desktop-" + desktopID + ".service"
-		if desktopID == "default" {
-			unit = "cage-claude-desktop.service"
-		}
-		state, err := s.guest(checkCtx, "systemctl show --property=ActiveState --value "+unit)
+		stopped, err := s.accountDesktopsStopped(checkCtx, &list, a)
 		if err != nil {
 			return list, errors.New("无法确认 Desktop 已关闭，请重新连接环境后再删除账号")
 		}
-		switch strings.TrimSpace(string(state)) {
-		case "inactive", "failed":
-		default:
+		if !stopped {
+			if a.BrowserProfile {
+				return list, errors.New("请先关闭账号浏览器和 Desktop。")
+			}
 			return list, errors.New("请先关闭该账号的 Desktop，再删除账号")
 		}
 		if a.ProxyNodeID != "" {
@@ -337,6 +336,9 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		}
 	}
 	removed := *a
+	if list.RestoredDefault != nil && list.RestoredDefault.AccountID == id {
+		list.RestoredDefault.AccountID = ""
+	}
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(item claudeAccount) bool { return item.ID == id })
 	if removed.Email != "" {
 		list.dismissDefault(claudeIdentityHash(removed.Email, removed.Organization))
@@ -467,28 +469,27 @@ func (m *claudeAccountManager) finish(id string, call *claudeRefresh, err error)
 // identity. Wait for it before requesting a post-login observation.
 func (s *Server) confirmClaudeLogin(ctx context.Context, id string) error {
 	m := &s.claudeAccounts
-	m.mu.Lock()
-	list, err := s.loadClaudeAccounts()
-	if err != nil {
+	err := s.refreshClaude(ctx, id, true)
+	if err != nil && !errors.Is(err, errClaudeAccessLost) {
+		// Raw registry and process errors may contain private paths or output.
+		notice := "未能确认 Claude 登录状态，请重新检查账号"
+		var probe *accountProbeError
+		var route *accountRouteError
+		switch {
+		case errors.As(err, &probe):
+			notice = probe.Error()
+		case errors.As(err, &route):
+			notice = route.Error()
+		case errors.Is(err, context.DeadlineExceeded):
+			notice = "读取账号状态超时，请确认环境已启动并检查 Claude Code"
+		}
+		m.mu.Lock()
+		if m.loginAccount == "" || m.loginAccount == id {
+			m.loginNotice = notice
+		}
 		m.mu.Unlock()
-		return err
 	}
-	for _, a := range list.Accounts {
-		if a.ProfileID == id && id != "" {
-			id = a.ID
-			break
-		}
-	}
-	prior := m.refreshing[id]
-	m.mu.Unlock()
-	if prior != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-prior.done:
-		}
-	}
-	return s.refreshClaude(ctx, id, true)
+	return err
 }
 
 // Login completion, panel polls, and manual refreshes share one probe per
@@ -500,33 +501,53 @@ func (s *Server) refreshClaudeAccount(ctx context.Context, id string) error {
 func (s *Server) refreshClaude(ctx context.Context, id string, finished bool) error {
 	m := &s.claudeAccounts
 	m.mu.Lock()
-	if call := m.refreshing[id]; call != nil {
+	var list claudeAccountList
+	var err error
+	for {
+		list, err = s.loadClaudeAccounts()
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		if finished {
+			// A poll can archive a draft under an existing account while
+			// its terminal is exiting. Resolve its current owner each time.
+			if id != "" && id == m.recoveredDraft {
+				id = m.recoveredOwner
+			}
+			for _, a := range list.Accounts {
+				if id != "" && a.ProfileID == id {
+					id = a.ID
+					break
+				}
+			}
+		}
+		call := m.refreshing[id]
+		if call == nil {
+			break
+		}
 		m.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-call.done:
-			return call.err
+			if !finished {
+				return call.err
+			}
 		}
-	}
-	list, err := s.loadClaudeAccounts()
-	if err == nil {
-		if a := list.find(id); a != nil && a.Source == "default" {
-			m.mu.Unlock()
-			_, _, err := s.inspectClaudeDefault(ctx, true)
-			return err
-		}
-	}
-	if err == nil && list.find(id) == nil && (id == "" || list.PendingLogin != id) {
-		err = errors.New("未找到 Claude 账号")
-	}
-	if err != nil {
-		m.mu.Unlock()
-		return err
+		m.mu.Lock()
 	}
 	guestID := id
 	if a := list.find(id); a != nil {
+		if a.Source == "default" {
+			m.mu.Unlock()
+			_, _, err = s.inspectClaudeDefault(ctx, true)
+			return err
+		}
 		guestID = a.guestID()
+	} else if id == "" || list.PendingLogin != id {
+		m.mu.Unlock()
+		return errors.New("未找到 Claude 账号")
 	}
 	call := m.claim(id)
 	m.mu.Unlock()
@@ -534,17 +555,19 @@ func (s *Server) refreshClaude(ctx context.Context, id string, finished bool) er
 	return call.err
 }
 
+const claudeAccountProbeTimeout = 20 * time.Second
+
 func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, call *claudeRefresh, finished bool) {
 	m := &s.claudeAccounts
 	var err error
-	var notice string
+	var notice, recoveredOwner string
 	defer func() { m.finish(id, call, err) }()
 	epoch, unlocked := s.account.access()
 	if !unlocked {
 		err = errClaudeAccessLost
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, claudeAccountProbeTimeout)
 	stop := context.AfterFunc(epoch, cancel)
 	defer func() { stop(); cancel() }()
 	reading, probeErr := s.probeClaude(ctx, guestID)
@@ -611,6 +634,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						}
 						if recoveryErr == nil && recovered.subject() == reading.subject() {
 							err = list.observe(existing.ID, recovered, time.Now())
+							recoveredOwner = existing.ID
 							notice = "已恢复已有账号的登录，保留原目录、会话和参与设置"
 						} else {
 							notice = "此身份已在账号列表中，本次登录未更新原账号。请先等待该账号的 CLI 任务结束，并关闭仍使用它的终端，再从原账号卡片重新登录。"
@@ -635,10 +659,24 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 					s.op.Unlock()
 				}
 			}
+		} else if a := list.find(id); a != nil && a.BrowserProfile {
+			err = list.observe(id, reading, time.Now())
+			switch a.Status {
+			case "ready":
+				a.CodeUnlinked = false
+				list.undismissDefault(reading.subject())
+				if finished {
+					notice = "已将此浏览器配置绑定到 Claude 账号"
+				}
+			case "duplicate", "changed":
+				notice = errAccountBrowserIdentity.Error()
+			}
 		} else if a := list.find(id); a != nil && reading.subject() != "" && (a.CodeUnlinked || a.Email != "" && claudeIdentityHash(a.Email, a.Organization) != reading.subject()) {
 			_, err = s.archiveCodeReading(ctx, &list, guestID, reading)
 			if err == nil {
-				m.loginNotice = "已按 Claude 确认的身份归档"
+				if m.loginAccount == "" || m.loginAccount == id {
+					m.loginNotice = "已按 Claude 确认的身份归档"
+				}
 			}
 			return
 		} else {
@@ -646,8 +684,14 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 		}
 	}
 	if err == nil {
+		if finished && notice == "" && reading.subject() == "" {
+			notice = "本次登录未完成。"
+		}
 		err = s.saveClaudeAccounts(list)
-		if err == nil && notice != "" {
+		if err == nil && recoveredOwner != "" {
+			m.recoveredDraft, m.recoveredOwner = id, recoveredOwner
+		}
+		if err == nil && notice != "" && (m.loginAccount == "" || m.loginAccount == id || (m.loginAccount == m.recoveredDraft && m.recoveredOwner == id)) {
 			m.loginNotice = notice
 		}
 	}
@@ -674,5 +718,5 @@ func (s *Server) recoverClaudeLogin(ctx context.Context, accountID, target, sour
 	if !validClaudeID(target) || !validClaudeID(source) || len(subject) != 64 || strings.Trim(subject, "0123456789abcdef") != "" {
 		return claudeGuestSnapshot{}, errors.New("Claude 登录恢复参数无效")
 	}
-	return s.readClaudeGuestReport(ctx, target, "exec /usr/local/bin/cage-claude-account recover-login "+target+" "+source+" "+subject)
+	return s.readClaudeGuestReport(ctx, target, "exec /usr/local/libexec/claude-account recover-login "+target+" "+source+" "+subject)
 }

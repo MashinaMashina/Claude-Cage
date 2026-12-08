@@ -437,7 +437,7 @@ p.plugin-grants-empty { margin-top: 10px; }
 .plugin-setting > label strong { color: var(--strong); font-size: 0.9643rem; }
 .plugin-setting > label em { font-style: normal; color: var(--muted); font-size: 0.8125rem; }
 .plugin-setting > p { margin: 0; color: var(--muted); font-size: 0.9286rem; line-height: 1.6; overflow-wrap: anywhere; }
-.plugin-setting input[type="text"], .plugin-setting input[type="password"], .plugin-setting select {
+.plugin-setting input[type="text"], .plugin-setting input[type="password"], .plugin-setting .inline-select-trigger {
   width: 100%;
   min-width: 0;
   height: 32px;
@@ -449,6 +449,7 @@ p.plugin-grants-empty { margin-top: 10px; }
   font-family: inherit;
   font-size: 0.8571rem;
 }
+.plugin-setting .inline-select-trigger { min-height: 32px; justify-content: space-between; }
 .plugin-setting > .plugin-switch { align-self: flex-start; }
 .plugin-setting-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .plugin-setting-row input { flex: 1; }

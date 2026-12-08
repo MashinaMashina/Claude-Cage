@@ -3,6 +3,7 @@ package managedproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -222,12 +223,12 @@ proxy-groups:
 	for _, issue := range skipped {
 		reasons[issue.Name] = issue.Reason
 	}
-	for _, name := range []string{"multi", "dynamic", "direct", "loop"} {
+	for _, name := range []string{"direct", "loop"} {
 		if !strings.Contains(reasons[name], "不能引用 DIRECT 或选择分组") {
 			t.Errorf("%s: ambiguous group reference was accepted: %q", name, reasons[name])
 		}
 	}
-	if len(nodes) != 4 {
+	if len(nodes) != 6 || ids["multi"] == "" || ids["dynamic"] == "" {
 		t.Fatalf("unexpected imported nodes: %v", ids)
 	}
 }
@@ -339,5 +340,220 @@ func TestImportExplainsMASQUENodes(t *testing.T) {
 		if strings.Contains(string(report), secret) {
 			t.Fatal("import diagnosis leaked a field value")
 		}
+	}
+}
+
+func TestRealityNodesDefaultToChromeFingerprint(t *testing.T) {
+	nodes, err := Parse([]byte(`proxies:
+  - {name: bare, type: vless, server: r.example, port: 443, uuid: 0b1e2a3c-0000-4000-8000-000000000003, tls: true, reality-opts: {public-key: PUBKEY}}
+  - {name: chosen, type: vless, server: r.example, port: 443, uuid: 0b1e2a3c-0000-4000-8000-000000000003, tls: true, client-fingerprint: firefox, reality-opts: {public-key: PUBKEY}}
+  - {name: plain-tls, type: vless, server: t.example, port: 443, uuid: 0b1e2a3c-0000-4000-8000-000000000003, tls: true}
+`), "src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"bare": "chrome", "chosen": "firefox", "plain-tls": nil}
+	for _, n := range nodes {
+		if got := n.Config["client-fingerprint"]; got != want[n.Name] {
+			t.Errorf("%s client-fingerprint = %v, want %v", n.Name, got, want[n.Name])
+		}
+	}
+}
+
+func TestImportSubscriptionNotices(t *testing.T) {
+	const data = `proxies:
+ - {name: '剩余流量：10 GB', type: http, server: 8.8.8.8, port: 8}
+ - {name: '距离下次重置剩余: 3 天', type: http, server: 8.8.8.8, port: '8'}
+ - {name: '套餐到期：2027-01-01', type: http, server: 8.8.8.8, port: 8}
+ - {name: '强烈推荐使用官方客户端！', type: http, server: 8.8.8.8, port: 8}
+ - {name: '官网：https://example.invalid/private-token', type: http, server: 8.8.8.8, port: 8}
+ - {name: 'dependent', type: http, server: 192.0.2.1, port: 8080, dialer-proxy: '剩余流量：10 GB'}
+ - {name: '普通节点', type: http, server: 8.8.8.8, port: 8}
+ - {name: '官网：备用线路', type: http, server: 192.0.2.1, port: 8}
+ - {name: '剩余流量：测试线路', type: http, server: 8.8.8.8, port: 8080}
+`
+	s, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"initial import", "refresh"} {
+		if err := s.Import("fixture", "", []byte(data), "fixture", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		src := s.Sources[0]
+		if len(src.Nodes) != 3 || len(src.Skipped) != 6 {
+			t.Fatalf("%s: got %d selectable, %d skipped; want 3 and 6", name, len(src.Nodes), len(src.Skipped))
+		}
+		for i, n := range src.Nodes {
+			if n.Name != []string{"普通节点", "官网：备用线路", "剩余流量：测试线路"}[i] {
+				t.Fatalf("unexpected selectable node %q", n.Name)
+			}
+		}
+		for _, issue := range src.Skipped[:5] {
+			if !strings.Contains(issue.Reason, "订阅信息") || strings.Contains(issue.Name, "private-token") {
+				t.Fatalf("unexpected notice report: %+v", issue)
+			}
+		}
+		if !strings.Contains(src.Skipped[5].Reason, "代理链") {
+			t.Fatalf("missing dependent-chain rejection: %+v", src.Skipped[5])
+		}
+	}
+	// An all-notice refresh must leave the last usable subscription intact.
+	onlyNotice := []byte(`proxies: [{name: '官网：https://example.invalid/private-token', type: http, server: 8.8.8.8, PORT: 8}]`)
+	err = s.Import("fixture", "", onlyNotice, "fixture", 0, "")
+	if err == nil || !strings.Contains(err.Error(), "订阅信息") || strings.Contains(err.Error(), "private-token") {
+		t.Fatalf("unexpected all-notice diagnostic: %v", err)
+	}
+	if len(s.Sources) != 1 || len(s.Sources[0].Nodes) != 3 {
+		t.Fatal("failed refresh replaced the last usable source")
+	}
+
+}
+
+func TestImportedRelayGroupRoute(t *testing.T) {
+	const raw = `proxies:
+  - {name: exit, type: http, server: 203.0.113.12, port: 8080, dialer-proxy: RELAY}
+  - {name: a, type: http, server: 203.0.113.10, port: 8080}
+  - {name: b, type: http, server: 203.0.113.11, port: 8080}
+proxy-groups:
+  - {name: RELAY, type: STRATEGY, proxies: [b, a]}
+`
+	for _, strategy := range []string{"url-test", "fallback"} {
+		t.Run(strategy, func(t *testing.T) {
+			profile := t.TempDir()
+			s, _ := Load(profile)
+			if err := s.Import("test", "", []byte(strings.Replace(raw, "STRATEGY", strategy, 1)), "src", 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			nodes := s.Sources[0].Nodes
+			if len(nodes) != 3 {
+				t.Fatalf("exit missing after import: %+v", s.Sources[0].Skipped)
+			}
+			s.Selected = nodes[0].ID
+			if err := s.Save(profile); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Load(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hops, err := s.ResolveRoute()
+			if err != nil || len(hops) != 2 || hops[0].Relay == nil || hops[0].Relay.Strategy != strategy || !reflect.DeepEqual(hops[0].Candidates, []string{nodes[2].ID, nodes[1].ID}) || hops[1].NodeID != s.Selected {
+				t.Fatalf("route: %+v, %v", hops, err)
+			}
+			b, err := s.Runtime(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				Proxies []map[string]any
+				Groups  []struct {
+					Name, Type string
+					Proxies    []string
+				} `yaml:"proxy-groups"`
+			}
+			if err := yaml.Unmarshal(b, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Proxies[0]["dialer-proxy"] != hops[0].GroupName || len(cfg.Groups) != 2 || cfg.Groups[1].Name != hops[0].GroupName || cfg.Groups[1].Type != strategy || !reflect.DeepEqual(cfg.Groups[1].Proxies, hops[0].Candidates) {
+				t.Fatalf("incorrect core route: %+v", cfg)
+			}
+			if os.Getenv("CAGE_PROXY_INTEGRATION") == "1" {
+				if err := Validate(context.Background(), profile, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// An explicit environment chain can reroute a member of this
+			// group. Account traffic through the imported exit still needs
+			// that member's original direct connection.
+			explicit := s
+			explicit.Selected = nodes[1].ID
+			explicit.Chain = []string{nodes[2].ID, nodes[1].ID}
+			b, err = explicit.Runtime(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = yaml.Unmarshal(b, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cfg.Groups[1].Proxies, []string{nodes[2].ID, "route-" + nodes[1].ID}) {
+				t.Fatalf("account relay followed the environment override: %+v", cfg.Groups)
+			}
+
+			// A refresh can make the selected exit manual-only. Keep the
+			// working route until the user accepts disconnection.
+			dynamic := strings.NewReplacer("STRATEGY", strategy, "proxies: [b, a]", "include-all: true").Replace(raw)
+			before, _ := json.Marshal(s)
+			var removed *RouteRemovedError
+			if err := s.Import("test", "", []byte(dynamic), "src", 0, ""); !errors.As(err, &removed) {
+				t.Fatalf("unresolved refresh: %v", err)
+			}
+			after, _ := json.Marshal(s)
+			if string(before) != string(after) {
+				t.Fatal("failed refresh changed the active route")
+			}
+			if _, err := s.ImportDroppingRoute("test", "", []byte(dynamic), "src", 0, ""); err != nil || s.Selected != "" || !s.Sources[0].Nodes[0].NeedsRelay() {
+				t.Fatalf("confirmed refresh lost pending exit or kept the route: %v", err)
+			}
+
+		})
+	}
+}
+
+func TestPendingDialerRequiresExplicitTransit(t *testing.T) {
+	const raw = `proxies:
+  - {name: exit, type: http, server: 203.0.113.12, port: 8080, dialer-proxy: RELAY}
+proxy-groups:
+  - {name: RELAY, type: url-test, include-all: true, filter: region}
+`
+	profile := t.TempDir()
+	s, _ := Load(profile)
+	if err := s.Import("dynamic", "", []byte(raw), "src", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	exit := s.Sources[0].Nodes[0]
+	if !exit.NeedsRelay() || len(s.Sources[0].Skipped) != 0 {
+		t.Fatal("pending exit missing or reported as skipped")
+	}
+	preview := s.ForNodeValidation(exit.ID)
+	data, err := preview.Runtime(profile)
+	if err != nil || !strings.Contains(string(data), "dialer-proxy: REJECT") {
+		t.Fatalf("validation lost rejecting dialer: %v", err)
+	}
+	if os.Getenv("CAGE_PROXY_INTEGRATION") == "1" {
+		if err := Validate(context.Background(), profile, preview); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Selected = exit.ID
+	if _, err := s.Runtime(profile); !errors.Is(err, ErrRelayRequired) {
+		t.Fatalf("single exit: %v", err)
+	}
+	if _, err := s.NodeEndpoint(exit.ID); !errors.Is(err, ErrRelayRequired) {
+		t.Fatalf("account endpoint: %v", err)
+	}
+	if err := s.Import("manual", "", []byte("proxies: [{name: entry, type: http, server: 203.0.113.10, port: 8080}]"), "other", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	entry := s.Sources[1].Nodes[0]
+	s.Chain = []string{entry.ID, exit.ID}
+	data, err = s.Runtime(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Proxies []map[string]any
+		Rules   []string
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxies[0]["dialer-proxy"] != entry.ID || strings.Contains(strings.Join(cfg.Rules, "\n"), nodeUser(exit.ID)) {
+		t.Fatal("manual route or account isolation incorrect", cfg)
+	}
+	s.Selected, s.Chain = entry.ID, []string{exit.ID, entry.ID}
+	if _, err := s.Runtime(profile); !errors.Is(err, ErrRelayRequired) {
+		t.Fatalf("pending node accepted as entry: %v", err)
 	}
 }

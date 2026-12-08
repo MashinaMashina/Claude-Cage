@@ -3,16 +3,83 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
+
+func TestColdRouteWarmupRequiresFreshFullCheck(t *testing.T) {
+	for _, scenario := range []string{"cold", "target timeout", "paused", "route changed", "already open", "unobserved closure"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, gate := grantedToolUpdateServer(t)
+			if scenario != "already open" && scenario != "unobserved closure" {
+				gate.Close("network changed")
+			}
+			previous := gate.Status()
+			if scenario == "unobserved closure" {
+				gate.Close("network changed before the next status poll")
+			}
+			client, err := s.gateClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checking, err := client.BeginCheck(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			serveDelayCore(t, s.profile, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/proxies/"+managedproxy.Group+"/delay" || r.URL.Query().Get("url") != proxyDelayPrimaryURL || r.URL.Query().Get("timeout") != "20000" {
+					t.Errorf("unexpected warm-up request: %s", r.URL)
+				}
+				switch scenario {
+				case "target timeout":
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
+				case "paused":
+					if err := s.pauseNetworkNow("user pause"); err != nil {
+						t.Error(err)
+					}
+				case "route changed":
+					cfg, err := loadConfig(s.configPath)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					cfg.ProxyRevision = "new-route"
+					if err := gate.SyncProxyRevision(cfg); err != nil {
+						t.Error(err)
+					}
+				}
+				_, _ = fmt.Fprint(w, `{"delay":1}`)
+			})
+			err = s.warmColdRoute(t.Context(), client, &previous, checking)
+			wantCalls := int32(1)
+			if scenario == "already open" {
+				wantCalls = 0
+			}
+			if got := calls.Load(); got != wantCalls {
+				t.Fatalf("warm-up calls = %d, want %d", got, wantCalls)
+			}
+			if scenario == "paused" || scenario == "route changed" {
+				if !errors.Is(err, cage.ErrObservationSuperseded) || gate.Status().Mode != cage.GateClosed {
+					t.Fatalf("superseded warm-up: error=%v gate=%s", err, gate.Status().Mode)
+				}
+			} else if err != nil || gate.Status().Mode != cage.GateChecking {
+				t.Fatalf("expected the ordinary full check to remain pending: error=%v gate=%s", err, gate.Status().Mode)
+			}
+		})
+	}
+}
 
 func TestExitProbeTimeoutKeepsExistingLeaseWithoutRenewing(t *testing.T) {
 	s, gate := grantedToolUpdateServer(t)
@@ -22,7 +89,7 @@ func TestExitProbeTimeoutKeepsExistingLeaseWithoutRenewing(t *testing.T) {
 	verified := s.safety.VerifiedAt
 	for i := 0; i < 2; i++ {
 		s.monitorSafetyWithProbe(func(context.Context, cage.Config) (string, error) {
-			return "", context.DeadlineExceeded
+			return "", cage.ErrExitProbeTimeout
 		})
 		after := gate.Status()
 		if after.Mode != cage.GateOpen || after.Until != before.Until || !s.safety.VerifiedAt.Equal(verified) {
@@ -165,6 +232,42 @@ func TestNetworkRecoveryAdmissionRequiresObservedPressureToDefer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A pressure signal that never clears, as the Windows free-memory ratio does
+// with a running VM, postpones a recheck for a bounded time only.
+func TestNetworkRecoveryPressureDeferralIsBounded(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	s.recovery.Next = time.Now().Add(-time.Second)
+	status := cage.ResourceStatus{Version: 1, UpdatedAt: time.Now(), HostPressure: true}
+	if err := writePrivate(filepath.Join(s.instanceDir(), "cage-resources.json"), status); err != nil {
+		t.Fatal(err)
+	}
+	admitted := func() bool {
+		s.op.Lock()
+		defer s.op.Unlock()
+		s.recoverNetwork()
+		job := s.jobs.snapshot()
+		if job.Running {
+			s.jobs.cancelRunning()
+		}
+		return job.Running && job.Kind == "network-recovery"
+	}
+	if admitted() || s.recovery.pressureSince.IsZero() {
+		t.Fatalf("fresh pressure must postpone the recheck: %+v", s.recovery)
+	}
+	// Later ticks keep the first postponement time.
+	first := s.recovery.pressureSince
+	if admitted() || !s.recovery.pressureSince.Equal(first) {
+		t.Fatalf("pressure within the limit must keep postponing from the first tick: %+v", s.recovery)
+	}
+	s.mu.Lock()
+	s.recovery.pressureSince = time.Now().Add(-networkRecoveryPressureLimit)
+	s.mu.Unlock()
+	if !admitted() || gate.Status().Mode != cage.GateClosed {
+		t.Fatal("pressure past the limit must no longer postpone the recheck, and admission alone must not open the gate")
+	}
+	s.jobs.close()
 }
 
 func failedMonitoringServer(t *testing.T) (*Server, *cage.EgressGate) {
@@ -388,17 +491,17 @@ func TestProxyHealthRecoverySchedulesFullRecheckAfterCoreRecovers(t *testing.T) 
 		t.Fatalf("repeated healthy tick reset backoff: got %+v, want %+v", s.recovery, backedOff)
 	}
 
-	// Step 4: Another proxy failure while waiting cancels pending recovery until healthy again.
+	// A second readiness failure freezes this attempt without replacing its closure.
 	s.checkProxyHealthWith(unhealthy)
-	if s.recovery.RunID != "" || gate.Status().Mode != cage.GateClosed {
-		t.Fatalf("second proxy failure did not clear pending recovery: recovery=%+v gate=%+v", s.recovery, gate.Status())
+	if s.recovery.Epoch != first.Epoch || gate.Status().Epoch != first.Epoch || s.recovery.Attempts != backedOff.Attempts {
+		t.Fatalf("second proxy failure lost the pending recovery: recovery=%+v gate=%+v", s.recovery, gate.Status())
 	}
 
 	// Step 5: Core recovers again and full check passes -> gate opens and recovery clears.
 	s.checkProxyHealthWith(healthy)
 	expected := s.recovery
-	if expected.RunID == "" || expected.Epoch != gate.Status().Epoch {
-		t.Fatalf("recovery not rescheduled for new closed epoch: %+v (gate=%+v)", expected, gate.Status())
+	if expected.Epoch != gate.Status().Epoch || expected.Next.After(time.Now()) || expected.Attempts != backedOff.Attempts {
+		t.Fatalf("healthy edge did not expedite the existing recovery: %+v (gate=%+v)", expected, gate.Status())
 	}
 	err := s.runNetworkRecovery(expected, func() error {
 		if err := gate.BeginCheck(); err != nil {
@@ -442,6 +545,7 @@ func TestProxyHealthRecoveryRespectsPauseConfigReportAndReason(t *testing.T) {
 			case "other-close-reason":
 				gate.Close("出口位于不允许的地区")
 				s.publishGate(gate.Status())
+				s.checkProxyHealthWith(unhealthy)
 			case "no-prior-report":
 				cfg, _ := loadConfig(s.configPath)
 				freshGate, err := cage.NewEgressGate(cfg)
@@ -465,5 +569,61 @@ func TestProxyHealthRecoveryRespectsPauseConfigReportAndReason(t *testing.T) {
 				t.Fatalf("%s unexpectedly opened gate: %+v", tc, gate.Status())
 			}
 		})
+	}
+}
+
+func TestCoreReadinessDuringExitRecoveryExpeditesOnlyOnce(t *testing.T) {
+	s, gate := appliedProxyHealthServer(t)
+	down := func(context.Context, string, managedproxy.Store) string { return "readiness.configs.timeout" }
+	up := func(context.Context, string, managedproxy.Store) string { return "" }
+	gate.Close("宿主出口采样失败")
+	closed := gate.Status()
+	s.publishGate(closed)
+	s.scheduleNetworkRecovery(closed)
+	s.recovery.Attempts = 3
+	s.recovery.Next = time.Now().Add(2 * time.Minute)
+	prior := s.recovery
+	s.checkProxyHealthWith(up)
+	if s.recovery != prior {
+		t.Fatal("steady readiness expedited a sample failure")
+	}
+	s.checkProxyHealthWith(down)
+	s.checkProxyHealthWith(down)
+	if gate.Status().Epoch != closed.Epoch || s.recovery.Attempts != prior.Attempts || s.recovery.Next != prior.Next {
+		t.Fatalf("unavailable core replaced the closed gate or its backoff: %+v", s.recovery)
+	}
+	// A due retry must still wait until the core can serve it.
+	s.recovery.Next = time.Now().Add(-time.Second)
+	s.recoverNetwork()
+	if s.jobs.snapshot().Running {
+		t.Fatal("full recheck admitted while core unavailable")
+	}
+	s.recovery.Next = prior.Next
+	s.checkProxyHealthWith(up)
+	first := s.recovery
+	if first.Next.After(time.Now()) || first.Attempts != prior.Attempts || gate.Status().Mode != cage.GateClosed {
+		t.Fatalf("recovery was not expedited in place: %+v", first)
+	}
+	// Keep the next failed full check's regular backoff, even across a second flap.
+	if err := s.runNetworkRecovery(first, func() error { return errors.New("dns unavailable") }); err == nil {
+		t.Fatal("expected failed full check")
+	}
+	later := s.recovery
+	s.checkProxyHealthWith(down)
+	s.checkProxyHealthWith(up)
+	if s.recovery != later || later.Attempts != 4 || time.Until(later.Next) < 3*time.Minute {
+		t.Fatalf("second edge restarted or shortened backoff: %+v vs %+v", s.recovery, later)
+	}
+}
+
+func TestSupersededRecheckCannotAdoptAnotherClosure(t *testing.T) {
+	s, g := failedMonitoringServer(t)
+	expected := s.recovery
+	err := s.runNetworkRecovery(expected, func() error {
+		g.Close("new policy failure")
+		return cage.ErrObservationSuperseded
+	})
+	if !errors.Is(err, cage.ErrObservationSuperseded) || s.recovery.RunID != "" || g.Status().Reason != "new policy failure" {
+		t.Fatal("obsolete check scheduled recovery for another closure", err)
 	}
 }

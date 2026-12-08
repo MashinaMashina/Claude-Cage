@@ -59,7 +59,11 @@ if head -c 4 "$(command -v apt-get)" | grep -qP '\x7fELF' >/dev/null 2>&1; then
 	if [ -n "${pkgs}" ]; then
 		DEBIAN_FRONTEND=noninteractive
 		export DEBIAN_FRONTEND
-		apt-get update
+		# These boot dependencies only need binary package indexes. Limit
+		# this update without changing the guest's configured sources.
+		apt-get update \
+			-o Acquire::IndexTargets::deb-src::Sources::DefaultEnabled=false \
+			-o Acquire::Languages=none
 		# shellcheck disable=SC2086
 		apt-get install -y --no-upgrade --no-install-recommends -q ${pkgs}
 	fi

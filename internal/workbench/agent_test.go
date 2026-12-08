@@ -11,12 +11,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
@@ -193,6 +195,11 @@ func TestAgentSettingsPatchPreservesOmittedFields(t *testing.T) {
 	if before != after {
 		t.Fatal("unrelated network config changed")
 	}
+	_, err = AgentCall(t.Context(), s.configPath, "settings.patch", json.RawMessage(`{"patch":{"browser_home_url":"https://example.org/","keyboard":"native"}}`))
+	var recovery *AgentError
+	if !errors.As(err, &recovery) || recovery.NextAction != "browser.preferences.set" || !strings.Contains(recovery.Message, recovery.NextAction) {
+		t.Fatalf("missing browser preferences recovery operation: %v", err)
+	}
 	for _, input := range []string{`{"patch":{"proxy_url":"socks5://127.0.0.1:1"}}`, `{"patch":{"keyboard":null}}`, `{"patch":{"keyboard":"invalid"}}`, `{"patch":{}}`} {
 		if _, err := AgentCall(context.Background(), s.configPath, "settings.patch", json.RawMessage(input)); err == nil {
 			t.Fatal("accepted invalid patch", input)
@@ -282,6 +289,87 @@ func TestAgentRedactionPreservesOperationalValues(t *testing.T) {
 		if !strings.Contains(output, value) {
 			t.Fatal("operational field redacted", output)
 		}
+	}
+}
+
+func TestAgentProxyRecoveryNames(t *testing.T) {
+	s := agentTestController(t)
+	for _, tc := range []struct {
+		path, input string
+		names       []string
+	}{
+		{"select", `{"node_ids":["relay","exit"]}`, []string{"proxy.select", "proxy.route"}},
+		{"edit-node", `{"node_id":"exit"}`, []string{"proxy.status"}},
+	} {
+		_, err := agentRequest(t.Context(), s.configPath, "POST", "/api/proxy/"+tc.path, json.RawMessage(tc.input))
+		var ae *AgentError
+		if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusBadRequest || ae.NextAction != "capabilities" {
+			t.Fatalf("%s: %v", tc.path, err)
+		}
+		for _, name := range tc.names {
+			if !strings.Contains(ae.Message, name) {
+				t.Errorf("%s: agent cannot see %s in %q", tc.path, name, ae.Message)
+			}
+		}
+	}
+	const mixed = "请调用 proxy.edit-node 或 account.status. dial proxy.status.example:443 proxy.route:80 token=private"
+	if got := diagnostics.RedactWithPublicNames(mixed, agentOperationNames()); got != "请调用 proxy.edit-node 或 account.status. dial [host] [host] token=[redacted]" {
+		t.Errorf("operation names and private endpoints: %s", got)
+	}
+	previous := proxyCorePath
+	t.Cleanup(func() { proxyCorePath = previous })
+	proxyCorePath = func() (string, error) {
+		return "", errors.New("dial tcp: lookup proxy.status on 192.0.2.53:53: no such host")
+	}
+	_, err := AgentCall(t.Context(), s.configPath, "proxy.select", json.RawMessage(`{"node_id":"exit"}`))
+	var ae *AgentError
+	if !errors.As(err, &ae) || !strings.Contains(ae.Message, "lookup [host] on [ip]") {
+		t.Errorf("a DNS name that matches an operation must stay private: %v", err)
+	}
+}
+
+func TestAgentProxyCapabilitiesMatchRequests(t *testing.T) {
+	ops := map[string]AgentOperation{}
+	for _, op := range AgentOperations() {
+		ops[op.Name] = op
+	}
+	for _, tc := range []struct {
+		op, fields, required string
+	}{
+		{"import", "content host_download interval_hours name url", "name"},
+		{"refresh", "confirm_refresh content host_download id", "id"},
+		{"edit", "id interval_hours name url", "id name"},
+		{"edit-node", "id node_id server server_port", "id node_id server server_port"},
+		{"delete", "id", "id"},
+		{"select", "node_id port", "node_id"},
+		{"route", "hops node_ids port", ""},
+		{"restart", "port", ""},
+		{"stop", "", ""},
+	} {
+		schema := ops["proxy."+tc.op].InputSchema
+		properties := schema["properties"].(map[string]any)
+		var names []string
+		for name := range properties {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		required, _ := schema["required"].([]string)
+		required = slices.Clone(required)
+		slices.Sort(required)
+		if strings.Join(names, " ") != tc.fields || !slices.Equal(required, strings.Fields(tc.required)) {
+			t.Errorf("proxy.%s: fields %v, required %v", tc.op, names, required)
+		}
+	}
+	raw, err := json.Marshal(ops["proxy.route"].InputSchema["examples"])
+	var examples []proxyInput
+	if err != nil || json.Unmarshal(raw, &examples) != nil || len(examples) == 0 ||
+		len(examples[0].NodeIDs) != 2 || checkProxyInput("route", examples[0]) != nil {
+		t.Errorf("no usable two-hop example in capabilities: %s", raw)
+	}
+	_, err = AgentCall(t.Context(), filepath.Join(t.TempDir(), "config.json"), "proxy.select", json.RawMessage(`{"node_ids":["relay","exit"]}`))
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.Code != "invalid_input" || !strings.Contains(ae.Message, "proxy.route") {
+		t.Errorf("invalid single-node request should direct the caller to proxy.route: %v", err)
 	}
 }
 
@@ -417,7 +505,8 @@ func TestAgentStartRejectedDuringDesktopOnboardingAndAllowedHeadless(t *testing.
 	// Agent environment.start must be rejected with state_conflict without starting a job.
 	_, err = AgentCall(context.Background(), s.configPath, "environment.start", json.RawMessage(`{}`))
 	var ae *AgentError
-	if !errors.As(err, &ae) || ae.Code != "state_conflict" || ae.HTTPStatus != 409 || !strings.Contains(ae.Message, "首次引导") {
+	if !errors.As(err, &ae) || ae.Code != "state_conflict" || ae.HTTPStatus != 409 ||
+		ae.NextAction != "initialization.set" || !strings.Contains(ae.Message, "initialization.set") {
 		t.Fatalf("expected state_conflict during desktop onboarding, got: %v", err)
 	}
 	if s.jobs.snapshot().ID != "" {

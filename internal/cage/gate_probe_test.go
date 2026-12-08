@@ -762,13 +762,14 @@ func TestDiagnosticProbeReasonAnd503Contract(t *testing.T) {
 		}
 	}
 	var payload struct {
-		Error  string `json:"error"`
-		Reason string `json:"reason"`
+		Error     string `json:"error"`
+		Reason    string `json:"reason"`
+		Retryable *bool  `json:"retryable"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 503 || payload.Error != "proxy_unavailable" || payload.Reason != "proxy_connect" {
+	if resp.StatusCode != 503 || payload.Error != "proxy_unavailable" || payload.Reason != "proxy_connect" || payload.Retryable == nil || *payload.Retryable {
 		t.Fatalf("unexpected 503 payload: status=%d payload=%+v", resp.StatusCode, payload)
 	}
 }

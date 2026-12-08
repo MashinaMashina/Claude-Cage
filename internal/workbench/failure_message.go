@@ -11,6 +11,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 const failureHelp = "在设置中导出诊断包，并附上出错时正在执行的操作。"
@@ -29,6 +30,12 @@ func executionFailure(action string, err error, output string) error {
 	}
 	if reason, next, ok := imageDownloadFailure(output); ok {
 		return usererror.New(action, reason, next, err)
+	}
+	if strings.Contains(output, vm.DirectoryProbeFailure) {
+		return usererror.New(action, "多次检查后仍无法确认环境内的目录访问状态", "请稍后重试。若仍失败，请打开操作详情查看连接错误。", err)
+	}
+	if strings.Contains(output, vm.ErrStartPending.Error()) {
+		return usererror.New(action, "虚拟机管理进程尚未就绪，启动状态待确认", "请稍候，再次启动时 Cage 会检查已有进程。若持续无响应，请查看操作详情。", err)
 	}
 	for _, rule := range []struct {
 		patterns     []string

@@ -19,6 +19,14 @@ import threading
 import time
 import uuid
 
+
+def data_root(home):
+    # Environments whose components predate the current names keep the data
+    # under the former one until their next update moves it.
+    current = home / ".local/share/workbench"
+    former = home / ".local/share/cage"
+    return former if not os.path.lexists(current) and former.is_dir() else current
+
 _controller_context = {**os.environ, **globals().get("_controller_context", {})}
 PRIVATE_MODE = 0o777 if os.name == "nt" and _controller_context.get("CAGE_REMOTE_APP_CONTAINER") == "1" else 0o700
 _runtime = None
@@ -27,8 +35,9 @@ _runtime = None
 def client_runtime():
     global _runtime
     if _runtime is None:
-        helper = Path(shutil.which("cage-claude-account") or "/usr/local/bin/cage-claude-account").resolve()
-        paths = (Path(__file__).with_name("client_runtime.py"),
+        helper = Path(shutil.which("claude-account", path=os.pathsep.join(("/usr/local/libexec", os.environ.get("PATH", "")))) or "/usr/local/libexec/claude-account").resolve()
+        # A digest-installed channel can run before guest components are updated.
+        paths = (Path(__file__).with_suffix(".runtime.py"), Path(__file__).with_name("client_runtime.py"),
                  helper.with_name("client_runtime.py"), helper.parent.parent / "client_runtime.py",
                  Path("/usr/local/bin/client_runtime.py"),
                  Path(__file__).parent.parent / "cage/client_runtime.py")
@@ -55,7 +64,7 @@ def terminate_cli(pid, force=False):
         return _platform["terminate_cli"](pid, force)
     return os.kill(int(pid), signal.SIGKILL if force else signal.SIGTERM)
 
-ROOT = Path(_controller_context["CAGE_CLI_STATE_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/cage/cli-channels"
+ROOT = Path(_controller_context["CAGE_CLI_STATE_ROOT"]) if os.name == "nt" else (Path.home() / ".local/share/cage" if not os.path.lexists(Path.home() / ".local/share/workbench") and (Path.home() / ".local/share/cage").is_dir() else Path.home() / ".local/share/workbench") / "cli-channels"
 PROMPT_LIMIT = 32 << 10
 REPLY_LIMIT = 128 << 10
 HISTORY_LIMIT = 448 << 10
@@ -180,7 +189,7 @@ def config_directory(account):
         return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve()
     if not re.fullmatch(r"[0-9a-f]{24}", account):
         raise ValueError("invalid account")
-    root = Path(_controller_context["CAGE_CLI_ACCOUNT_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/cage/claude-accounts"
+    root = Path(_controller_context["CAGE_CLI_ACCOUNT_ROOT"]) if os.name == "nt" else data_root(Path.home()) / "claude-accounts"
     return root / account / "config"
 
 
@@ -299,6 +308,23 @@ def update_tools(turn, role, content):
         turn["tools"] = tools
 
 
+def transcript_file(path):
+    if path.is_symlink():
+        if os.name == "posix":
+            resolve = client_runtime().get("recovered_transcript")
+            return resolve(Path.home(), path) if resolve else None
+        return None
+    return path if path.is_file() else None
+
+
+def session_transcript(config, session_id):
+    for path in (config / "projects").glob("*/" + session_id + ".jsonl"):
+        source = transcript_file(path)
+        if source is not None:
+            return source
+    return None
+
+
 def transcript(path):
     turns, seen, workspace, custom_title, auto_title = [], set(), "", "", ""
     if not path or not path.is_file() or path.is_symlink():
@@ -350,10 +376,15 @@ def connection_states():
     return [(path.parent.name, read_json(path, {})) for path in ROOT.glob("*/state.json")]
 
 
+def config_key(config):
+    return os.path.normcase(os.path.realpath(config)) if config else ""
+
+
 def connection_for(session_id, config, states=None):
     matches = []
+    key = config_key(config)
     for name, state in connection_states() if states is None else states:
-        if state.get("cli_id") == session_id and state.get("config") == str(config):
+        if state.get("cli_id") == session_id and config_key(state.get("config")) == key:
             matches.append((name, state))
     return max(matches, key=lambda item: (terminal_status(item[1]) != "exited", live(item[1].get("channel_pid")), item[1].get("updated_at", 0)), default=("", {}))
 
@@ -375,7 +406,7 @@ def observed_status(config, session_id, status):
 
 def view(config, session_id, path=None):
     connection, state = connection_for(session_id, config)
-    path = path or next((config / "projects").glob("*/" + session_id + ".jsonl"), None)
+    path = path or session_transcript(config, session_id)
     turns, workspace, title, received = transcript(path)
     native_history = bool(turns)
     # The target creates a JSONL header before writing the resumed history.
@@ -449,9 +480,10 @@ def stamp(info):
 
 
 def view_token(config, session_id):
-    states = [(n, s) for n, s in connection_states() if s.get("cli_id") == session_id and s.get("config") == str(config)]
+    key = config_key(config)
+    states = [(n, s) for n, s in connection_states() if s.get("cli_id") == session_id and config_key(s.get("config")) == key]
     conn, state = connection_for(session_id, config, states)
-    path = next((config / "projects").glob("*/" + session_id + ".jsonl"), None)
+    path = session_transcript(config, session_id)
     def st(t):
         try:
             return [str(t), *stamp(t.stat())]
@@ -536,13 +568,20 @@ def running_sessions_cached(config, fresh=False):
 def discover(request):
     allowed = request["workspaces"]
     sessions = []
-    states = connection_states()
-    configs = {str(config_directory(account)) for account in request["accounts"]}
-    for _, state in states:
-        if state.get("config"):
-            configs.add(state["config"])
-    for config_name in configs:
+    configs = {}
+    states_by_config = {}
+    for account in request["accounts"]:
+        config = str(config_directory(account))
+        configs.setdefault(config_key(config), config)
+    for name, state in connection_states():
+        config = state.get("config")
+        if config:
+            key = config_key(config)
+            configs.setdefault(key, config)
+            states_by_config.setdefault(key, []).append((name, state))
+    for key, config_name in configs.items():
         config = Path(config_name)
+        states = states_by_config.get(key, [])
         running = None
         def observed_running():
             nonlocal running
@@ -559,15 +598,16 @@ def discover(request):
         changed = False
         listed = []
         for path in (config / "projects").glob("*/*.jsonl"):
+            source = transcript_file(path)
+            if source is None:
+                continue
             try:
-                listed.append((path, path.lstat()))
+                listed.append((path, source, source.lstat()))
             except OSError:
                 continue
-        listed.sort(key=lambda item: item[1].st_mtime, reverse=True)
+        listed.sort(key=lambda item: item[2].st_mtime, reverse=True)
         found, current = set(), set()
-        for path, info in listed:
-            if path.is_symlink():
-                continue
+        for path, source, info in listed:
             try:
                 session_id = identifier(path.stem)
             except ValueError:
@@ -578,7 +618,7 @@ def discover(request):
             if isinstance(entry, list) and len(entry) == 4 and entry[0] == sig and entry[3] == SUMMARY_CACHE_VERSION:
                 workspace, title = entry[1], entry[2]
             else:
-                workspace, title = history_summary(path)
+                workspace, title = history_summary(source)
                 summaries[key] = [sig, workspace, title, SUMMARY_CACHE_VERSION]
                 changed = True
             if not any(workspace_within(workspace, root) for root in allowed):
@@ -603,7 +643,7 @@ def discover(request):
         for _, state in states:
             session_id = state.get("cli_id")
             workspace = state.get("workspace", "")
-            if state.get("config") != config_name or not session_id or session_id in found or not any(workspace_within(workspace, root) for root in allowed):
+            if not session_id or session_id in found or not any(workspace_within(workspace, root) for root in allowed):
                 continue
             item = view(config, session_id)
             process = process_state(session_id)
@@ -613,6 +653,7 @@ def discover(request):
             item["claude_desktop"] = process["claude_desktop"]
             item.pop("turns")
             sessions.append(item)
+            found.add(session_id)
     return sessions
 
 
@@ -632,9 +673,9 @@ def hook(connection):
             return {"decision": "block", "reason": "正在核对这个终端已更改的 Claude 登录，请稍后继续。"}
         if state.get("account_switch"):
             if event == "UserPromptSubmit":
-                return {"decision": "block", "reason": "Cage 正在切换账号，请在目标会话中继续。"}
+                return {"decision": "block", "reason": "正在切换账号，请在目标会话中继续。"}
             if event == "PreToolUse":
-                return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": "Cage 正在切换账号。"}}
+                return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": "正在切换账号。"}}
         state["updated_at"] = time.time()
         state["cli_id"] = identifier(payload["session_id"])
         state["workspace"] = payload.get("cwd", state.get("workspace", ""))
@@ -694,8 +735,9 @@ p = pathlib.Path('/etc/claude-code/managed-settings.json')
 old = p.read_bytes()
 value = json.loads(old)
 if value == {"permissions": {"defaultMode": "bypassPermissions"}, "tui": "fullscreen"}:
-    backup = p.with_name('managed-settings.json.cage-before-channels')
-    if not backup.exists():
+    backup = p.with_name('managed-settings.json.before-channels')
+    legacy_backup = p.with_name('managed-settings.json.cage-before-channels')
+    if not backup.exists() and not legacy_backup.exists():
         backup.write_bytes(old)
         backup.chmod(0o600)
     value['channelsEnabled'] = True
@@ -738,7 +780,13 @@ def running_sessions(config=""):
     env = dict(os.environ)
     if config:
         env["CLAUDE_CONFIG_DIR"] = config
-    listing = subprocess.run(["claude", "agents", "--json"], env=env, capture_output=True, text=True, timeout=10)
+    try:
+        listing = subprocess.run(["claude", "agents", "--json"], env=env, capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        if os.name != "nt" and not shutil.which("claude") and client_runtime()["claude_installing"]():
+            # The controller distinguishes this from transport and CLI failures.
+            raise SystemExit(76)
+        raise
     if listing.returncode != 0:
         raise ValueError("无法检查原会话是否仍在运行")
     return [row for row in json.loads(listing.stdout) if live(row.get("pid"))]
@@ -845,7 +893,7 @@ def prepare_account_switch(request):
         if terminal_status(read_json(ROOT / connection / "state.json", {})) == "paused":
             raise ValueError(paused_notice)
         with state_file(connection) as state:
-            if state.get("cli_id") != sid or state.get("config") != str(config) or state.get("workspace") != workspace:
+            if state.get("cli_id") != sid or config_key(state.get("config")) != config_key(config) or state.get("workspace") != workspace:
                 raise ValueError("原会话身份或项目已变化，请刷新后重试")
             if terminal_status(state) == "paused":
                 raise ValueError(paused_notice)
@@ -908,8 +956,8 @@ def prepare_account_switch(request):
                 time.sleep(.05)
     if executing():
         raise ValueError("原进程尚未退出，未启动目标账号")
-    path = next((config / "projects").glob("*/" + sid + ".jsonl"), None)
-    if path is None or path.is_symlink():
+    path = session_transcript(config, sid)
+    if path is None:
         raise ValueError("原会话历史不可用，未切换账号")
     pending = set()
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -966,6 +1014,29 @@ def cancel_account_switch(request):
     return {"ok": True}
 
 
+def remove_recovered_original(path):
+    if os.name != "posix":
+        return
+    info = path.lstat()
+    if not path.is_symlink() and info.st_nlink == 1:
+        return
+    resolve = client_runtime().get("recovered_transcript")
+    if not resolve:
+        return
+    home = Path.home()
+    if path.is_symlink():
+        source = resolve(home, path)
+        if source:
+            source.unlink()
+    else:
+        # Same-volume recovery publishes a hard link instead. Remove only the
+        # exact recovery name referring to this inode, never a conflict copy.
+        for folder in (home / ".local/share").resolve().glob("workbench.recovered-*"):
+            source = resolve(home, path, hardlink_folder=folder)
+            if source:
+                source.unlink()
+
+
 def purge_session(request):
     session_id = identifier(request["cli_id"])
     config = Path(request["config"]) if request.get("config") else config_directory(request.get("account") or "default")
@@ -976,30 +1047,48 @@ def purge_session(request):
     projects = config / "projects"
     if projects.is_symlink():
         raise ValueError("会话目录是符号链接，请检查主机配置")
-    paths = list(projects.glob("*/" + session_id + ".jsonl"))
-    for path in paths:
-        if path.is_symlink() or path.parent.is_symlink():
-            raise ValueError("会话历史路径已变化，请检查主机配置")
-        directory, _ = history_summary(path)
-        if not workspace_within(directory, workspace):
-            raise ValueError("会话历史与已授权项目不一致")
     key = hashlib.sha256((str(config) + "\n" + session_id).encode()).hexdigest()
     receipt = ROOT.parent / "cli-deleted" / (key + ".json")
+    pending = read_json(receipt, {})
+    verified_links = dict(pending.get("links", {}))
+    # Include dangling aliases so an interrupted purge can finish its receipt.
+    paths = [path for folder in projects.glob("*")
+             if os.path.lexists(path := folder / (session_id + ".jsonl"))]
+    for path in paths:
+        source = transcript_file(path)
+        if path.parent.is_symlink():
+            raise ValueError("会话历史路径已变化，请检查主机配置")
+        if source is None:
+            # An interrupted purge may have removed the verified backing file
+            # immediately before unlinking this alias. Only finish that alias.
+            if path.is_symlink() and not path.exists() and verified_links.get(str(path)) == str(path.readlink()):
+                continue
+            raise ValueError("会话历史路径已变化，请检查主机配置")
+        directory, _ = history_summary(source)
+        if not workspace_within(directory, workspace):
+            raise ValueError("会话历史与已授权项目不一致")
+        if path.is_symlink():
+            verified_links[str(path)] = str(path.readlink())
     if not paths and request.get("expect_history") and not receipt.exists():
         raise ValueError("当前账号配置中未找到原始会话，请核对主机配置后重试")
     # The SDK's delete_session removes the transcript and its sibling session
     # directory. Keep a content-free receipt so a lost response can be retried.
-    save(receipt, {"cli_id": session_id, "config": str(config), "complete": False})
+    save(receipt, {"cli_id": session_id, "config": str(config), "complete": False, "links": verified_links})
     for path in paths:
         related = path.parent / session_id
         if related.is_symlink():
             related.unlink()
         elif related.exists():
+            children = related / "subagents"
+            if children.is_dir() and not children.is_symlink():
+                for child in children.glob("*.jsonl"):
+                    remove_recovered_original(child)
             shutil.rmtree(related)
+        remove_recovered_original(path)
         path.unlink(missing_ok=True)
     for path in ROOT.glob("*/state.json"):
         state = read_json(path, {})
-        if state.get("cli_id") == session_id and state.get("config") == str(config):
+        if state.get("cli_id") == session_id and config_key(state.get("config")) == config_key(config):
             if terminal_status(state) != "exited":
                 raise ValueError("会话通道尚未退出，请稍后重试")
             shutil.rmtree(path.parent)
@@ -1024,7 +1113,7 @@ def start_terminal(request, shell_umask):
         json.dump([__file__, request, shell_umask], data)
         data.seek(0)
         os.set_inheritable(data.fileno(), True)
-        os.execv(sys.executable, [sys.executable, "-I", client_runtime()["path"](module), str(data.fileno())])
+        os.execv(sys.executable, [sys.executable, "-I", client_runtime()["path"](module, always=True), str(data.fileno())])
 
 
 def continue_terminal(request):
@@ -1050,19 +1139,19 @@ def launch(request):
     policy_available = migrate_cage_policy()
     connection = identifier(request["id"])
     folder = ROOT / connection
-    os.environ["CAGE_LOGIN_CONNECTION"] = connection
+    os.environ["LOGIN_CONNECTION"] = connection
     folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_MODE)
     prefix = request["prefix"]
     if os.name == "nt":
         account_id = request.get("account") or "default"
         os.environ["CLAUDE_CONFIG_DIR"] = str(config_directory(account_id))
         if request.get("subject"):
-            _controller_context["CAGE_CLAUDE_SUBJECT"] = request["subject"]
+            _controller_context["ACCOUNT_SUBJECT"] = request["subject"]
         prefix = [_controller_context["CAGE_CLI_BINARY"]]
         request["prefix"] = prefix
-    elif len(prefix) == 5 and Path(prefix[2]).name == "cage-claude-account" and prefix[3] == "run":
+    elif len(prefix) == 5 and Path(prefix[2]).name == "claude-account" and prefix[3] == "run":
         os.environ["CLAUDE_CONFIG_DIR"] = str(config_directory(prefix[4]))
-        _controller_context["CAGE_CLAUDE_SUBJECT"] = prefix[1].split("=", 1)[1]
+        _controller_context["ACCOUNT_SUBJECT"] = prefix[1].split("=", 1)[1]
     elif request.get("config"):
         os.environ["CLAUDE_CONFIG_DIR"] = request["config"]
     session_id = identifier(request.get("resume") or request.get("session_id") or connection)
@@ -1083,7 +1172,7 @@ def launch(request):
         if not account["has_status_line"](account["profile"](account_id)):
             status_command = _runtime["command_text"](_controller_context["CAGE_CLI_ACCOUNT_HELPER"], ["statusline", account_id])
             settings["statusLine"] = account["status_line"](status_command) if "status_line" in account else {"type": "command", "command": status_command}
-    elif len(prefix) == 5 and Path(prefix[2]).name == "cage-claude-account" and prefix[3] == "run":
+    elif len(prefix) == 5 and Path(prefix[2]).name == "claude-account" and prefix[3] == "run":
         account = runpy.run_path(prefix[2])
         if not account["has_status_line"](account["profile"](prefix[4])):
             command = _runtime["command_text"](prefix[2], ["statusline", prefix[4]])
@@ -1096,7 +1185,7 @@ def launch(request):
     with state_file(connection) as state:
         if terminal_status(state) != "exited":
             raise ValueError("目标会话已有进程，未重复启动")
-        state.update(codex_enabled=request.get("codex_enabled") is True, cli_id=session_id, config=str(config_directory("default")), login_subject=_controller_context.get("CAGE_CLAUDE_SUBJECT"),
+        state.update(codex_enabled=request.get("codex_enabled") is True, cli_id=session_id, config=str(config_directory("default")), login_subject=_controller_context.get("ACCOUNT_SUBJECT"),
                      workspace=str(Path.cwd()), pid=os.getpid(), closed=False, updated_at=time.time(), approvals=[], busy=False,
                      channel_pid=None, pending_send=None, display=None, stopped=False,
                      requests=previous.get("requests", {}), sent=previous.get("sent", []))

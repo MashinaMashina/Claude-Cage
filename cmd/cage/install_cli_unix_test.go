@@ -55,3 +55,31 @@ func TestInstallTerminalCommandPreservesUserShellAndExistingCommand(t *testing.T
 		t.Fatal("existing executable changed")
 	}
 }
+
+// #1568: after the app moves, the old link points at a program that no longer exists.
+func TestInstallTerminalCommandReplacesLinkToRemovedApp(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	bin := filepath.Join(home, ".local", "bin")
+	t.Setenv("PATH", bin)
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, "cage")
+	if err := os.Symlink(filepath.Join(home, "removed", "Cage.app", "Contents", "Resources", "cage"), link); err != nil {
+		t.Fatal(err)
+	}
+	if code := installTerminalCommand(); code != 0 {
+		t.Fatal(code)
+	}
+	exe, _ := os.Executable()
+	real, _ := filepath.EvalSymlinks(exe)
+	if target, err := filepath.EvalSymlinks(link); err != nil || target != real {
+		t.Fatalf("link %q %v", target, err)
+	}
+	entries, err := os.ReadDir(bin)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("left extra files beside the command: %v %v", entries, err)
+	}
+}

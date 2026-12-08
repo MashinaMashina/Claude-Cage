@@ -35,12 +35,14 @@ func (g *guest) shell(name string, o vm.ShellOpts) int {
 		b, _ := io.ReadAll(o.Stdin)
 		g.payloads = append(g.payloads, string(b))
 		fmt.Fprintln(o.Stdout, "env-ok")
-		if o.Args[6] != "" && !g.lost {
+		if o.Args[7] != "" && !g.lost {
 			fmt.Fprintln(o.Stdout, "share-ok")
 		}
 		v := g.fake.VMs[name]
 		if g.lost || v == nil || len(v.Mounts) == 0 && !strings.Contains(name, "scratch") || len(v.Mounts) > 0 && !v.Mounts[0].Writable {
-			return 1
+			fmt.Fprintln(o.Stdout, "probe-not-writable")
+		} else {
+			fmt.Fprintln(o.Stdout, "probe-writable")
 		}
 		return 0
 	}
@@ -796,5 +798,41 @@ func TestIsDirNoYAMLOtherStatError(t *testing.T) {
 	}
 	if isDirNoYAML(d) {
 		t.Error("an unreadable directory must not count as partial")
+	}
+}
+
+// VM selection and the guest command directory are independent of the real
+// host cwd observed by a terminal multiplexer during the command.
+func TestRunUsesVMDirectoryWithoutMovingCaller(t *testing.T) {
+	se := newStartEnv(t)
+	se.base()
+	caller := filepath.Join(se.home, "caller")
+	if err := os.Mkdir(caller, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	se.vmDir = se.proj
+	name := se.instanceName(se.proj)
+	se.fake.VMs[name] = &vm.Instance{Name: name, Status: vm.Running, MountType: "reverse-sshfs", Mounts: []vm.Mount{{Location: se.proj, MountPoint: paths.Guest(se.proj), Writable: true}}}
+	if err := se.state.Write(state.BuiltByOf+name, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	const guestDir = "/workspace/subdir"
+	ran := false
+	se.fake.ShellFunc = func(name string, o vm.ShellOpts) int {
+		if len(o.Args) > 0 && o.Args[len(o.Args)-1] == "pwd" {
+			ran = true
+			cwd, err := os.Getwd()
+			if err != nil || !paths.Equal(paths.Host(cwd), paths.Host(caller)) {
+				t.Errorf("host cwd = %q, %v; want %q", cwd, err, caller)
+			}
+			if name != se.instanceName(se.proj) || o.Workdir != guestDir {
+				t.Errorf("VM = %q, guest cwd = %q; want %q, %q", name, o.Workdir, se.instanceName(se.proj), guestDir)
+			}
+		}
+		return se.g.shell(name, o)
+	}
+	if code := se.run("run", "--workdir", guestDir, "pwd"); code != 0 || !ran {
+		t.Fatalf("run: %d, reached guest: %t, %s", code, ran, se.out())
 	}
 }

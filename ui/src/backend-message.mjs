@@ -23,15 +23,116 @@ const JOB_NAMES = new Set([
   "本次操作",
 ]);
 
+// The controller sends this placeholder when replaying a sign-in terminal.
+export const signInHistoryHint = "请在 Cage 浏览器的临时登录页完成授权。若页面提供验证码，可返回此终端输入。";
+
+const desktopProgressMessages = [
+  [/^正在下载并安装 (.+)，可在操作详情查看进度…$/, "正在下载并安装 {0}，可在操作详情查看进度…"],
+  [/^正在把 (.+) 更新到官方最新版本，可在操作详情查看进度…$/, "正在把 {0} 更新到官方最新版本，可在操作详情查看进度…"],
+  [/^正在打开 (.+)…$/, "正在打开 {0}…"],
+  [/^正在关闭 (.+)…$/, "正在关闭 {0}…"],
+  [/^正在卸载 (.+)…$/, "正在卸载 {0}…"],
+];
+
+const deviceValueMessages = [
+  ["实际值：", "实际值：{0}"],
+  ["检测到软件渲染：", "检测到软件渲染：{0}"],
+  ["虚拟 GPU 驱动：", "虚拟 GPU 驱动：{0}"],
+];
+
+const memorySnapshot = "本次瞬时采样：可用物理内存 {0}，系统提交余量（提交上限减已提交量）{1}";
+
+// Codes of the browser's SSH connection failures (internal/workbench/
+// browser_ssh.go). Each is translated once as a whole message, whatever
+// operation failed; see the coded failure rule in localizeBackendMessage.
+export const browserSSHFailureCodes = [
+  "browser.ssh.forward",
+  "browser.ssh.host_key",
+  "browser.ssh.auth",
+  "browser.ssh.refused",
+  "browser.ssh.timeout",
+  "browser.ssh.unreachable",
+  "browser.ssh.handshake",
+  "browser.ssh.interrupted",
+  "browser.ssh.config",
+  "browser.ssh.failed",
+];
+
 export const backendMessageKeys = [
+  ...browserSSHFailureCodes,
+  "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
+  "无法读取客机磁盘用量",
+  "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
+  "清理预览已失效，请重新盘点并选择缓存",
+  "正在执行自动完整重检，通过后恢复联网",
+  "自动重检正在等待当前操作完成",
+  "自动重检正在等待环境就绪",
+  "自动重检正在等待内置代理就绪",
+  "自动重检正在等待内存压力缓解",
+  "自动重检正在等待后台调度",
+  "账号出口不可用，请检查节点或确认切换出口。",
+  "账号浏览器未能打开，请检查 Chromium 和账号出口。",
+  "账号浏览器未能打开页面，请确认配置已打开。",
+  "请先关闭账号浏览器和 Desktop。",
+  "登录身份与账号浏览器不匹配，请使用对应账号重新授权。",
   "启动 Linux 基础环境",
   "准备 Linux 环境",
   "虚拟机内存分配失败",
   "请关闭占用内存的应用，或在“计算资源”中调低内存上限后重试。",
   "Windows 可用物理内存不足 3 GiB",
   "请关闭占用内存的应用，释放内存后重试。",
+  "Windows 系统提交余量不足 3 GiB",
+  memorySnapshot,
+  "提交余量是系统提交上限减已提交量的瞬时采样，与可用物理内存分开计算，本次数值见操作详情。请关闭占用内存的应用以释放提交额度，或使用系统管理大小的页面文件后重试。",
+  "可用物理内存和 Windows 系统提交余量都可能不足，且随时变化。请关闭占用内存的应用以释放内存和提交额度，或在“计算资源”中调低内存上限；提交余量持续偏低时，可改用系统管理大小的页面文件。",
+  "环境存储目录已不存在，请选择一个还在的本地文件夹后再启动",
   "该账号命令名已被使用，请选择其他名称",
   "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。",
+  ...desktopProgressMessages.map(([, key]) => key),
+  "Claude 账号登录",
+  signInHistoryHint,
+  "本次登录未完成。",
+  "未能确认 Claude 登录状态，请重新检查账号",
+  // Manual update notices returned by the desktop launcher.
+  "Linux 版本使用系统安装包更新。请保存工作、停止环境并退出 Cage，再安装新版 .deb；用户数据会保留。",
+  "轻量客户端使用独立安装包更新。退出客户端后更换程序；连接配置会保留，云端任务继续运行。",
+  // Windows app update stopped by a PowerShell language-mode policy.
+  "系统的 WDAC 或 AppLocker 策略把 Windows PowerShell 限制为受限语言模式（ConstrainedLanguage），无法安装更新，原应用已保留。请联系设备管理员调整策略后重试。",
+  // Isolation report check titles.
+  "环境外出站约束",
+  "终端检测通道",
+  "DNS 与解析约束",
+  "系统时区与语言",
+  "浏览器时区与语言",
+  "共享文件与宿主私有目录",
+  "宿主管理接口",
+  "代理故障关闭",
+  "UDP 出站约束",
+  "IPv6 出站约束",
+  "出口符合已保存规则",
+  "第三方 IP 信誉",
+  "地区语言建议",
+  // Proxy diagnostics summary.
+  "客机公网 UDP、IPv6、ICMP：阻断",
+  "业务 DNS：经选定节点转发",
+  "代理基础设施 DNS：{0}（主机网络，并行查询）",
+  "内置核心运行中；已读回当前节点选择",
+  "中转自动切换：已启用（最终出口保持固定）",
+  "内置核心未就绪；不会直连回退",
+  // Device diagnostics.
+  ...deviceValueMessages.map(([, key]) => key),
+  "浏览器观测",
+  "浏览器 UA 与 Client Hints",
+  "WebGL 渲染正确性",
+  "实际图形后端",
+  "Canvas 渲染与读取",
+  "浏览器音频设备",
+  "客机主机名",
+  "工作账户",
+  "工作主目录",
+  "系统音频设备",
+  "Claude Desktop 应用",
+  "Claude Desktop 内部渲染器",
   // Issue #749: local proxy node validation & migration
   "本机代理端口不能用作节点。请导入原客户端的具体节点，在 Cage 中按中转到最终出口的顺序重新配置并应用",
   "原代理链包含本机代理端口。请导入各跳的具体节点后重建代理链",
@@ -301,6 +402,8 @@ export const backendMessageKeys = [
   "文件尚未下载完成或已不可用",
   "所选本机扩展已不可用，请刷新清单",
   "Claude Desktop 尚未启动",
+  "Claude Code 正在安装或更新，请等待完成后重试",
+  "未找到官方 Claude Code CLI，请先在环境中安装后重试",
   "至少保留一个 Desktop 实例，不能删除最后一个",
   "默认 Desktop 已删除，请从实例列表打开其他 Desktop",
 ];
@@ -336,12 +439,27 @@ export function localizeBackendMessage(message, localize = translate) {
   const direct = localize(trimmed);
   if (direct !== trimmed) return direct;
 
+  for (const [pattern, key] of desktopProgressMessages) {
+    const match = trimmed.match(pattern);
+    if (match) return translateTemplate(localize, key, match[1]) ?? trimmed;
+  }
+  for (const [prefix, key] of deviceValueMessages) {
+    if (trimmed.startsWith(prefix)) return translateTemplate(localize, key, trimmed.slice(prefix.length)) ?? trimmed;
+  }
+
   let m;
+  if ((m = trimmed.match(/^(Windows (?:可用物理内存|系统提交余量)不足 3 GiB)（本次瞬时采样：可用物理内存 ([\d.]+ GiB|未知)，系统提交余量（提交上限减已提交量）([\d.]+ GiB|未知)）$/))) {
+    const detail = translateTemplate(localize, memorySnapshot, localize(m[2]), localize(m[3]));
+    return detail ? `${localize(m[1])} (${detail})` : trimmed;
+  }
   // A failure that carries a code is translated as a whole under that code;
   // the code stays visible, as it names the failure in any language.
-  if ((m = trimmed.match(/（代码 ([a-z0-9]+(?:[.-][a-z0-9]+)*)）$/))) {
+  if ((m = trimmed.match(/（代码 ([a-z0-9_]+(?:[.-][a-z0-9_]+)*)）$/))) {
     const coded = translateTemplate(localize, m[1]);
     if (coded) return `${coded} (${m[1]})`;
+  }
+  if ((m = trimmed.match(/^代理基础设施 DNS：(.*)（主机网络，并行查询）$/))) {
+    return translateTemplate(localize, "代理基础设施 DNS：{0}（主机网络，并行查询）", m[1].replaceAll("、", ", ")) ?? trimmed;
   }
   if ((m = trimmed.match(/^节点 ("(?:[^"\\]|\\.)*") 需要迁移：([\s\S]+)$/))) {
     return translateTemplate(localize, "节点 {0} 需要迁移：{1}", unquoteGo(m[1]), localizeBackendMessage(m[2], localize)) ?? trimmed;

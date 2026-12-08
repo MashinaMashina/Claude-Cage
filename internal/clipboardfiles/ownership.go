@@ -183,7 +183,7 @@ func (store CacheStore) save(record cacheRecord) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	return replaceCacheRecord(file.Name(), path)
 }
 
 func (store CacheStore) load(id string) (cacheRecord, error) {

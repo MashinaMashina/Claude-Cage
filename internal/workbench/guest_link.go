@@ -67,16 +67,34 @@ func (s *Server) link() *guestLink {
 	return &s.guestLink
 }
 
+// errSSHUnavailable is returned when the host has no trusted OpenSSH client.
+var errSSHUnavailable = errors.New("找不到可信的 OpenSSH 客户端（ssh）：请通过系统软件包安装；NixOS 与 GNU Guix 需将 OpenSSH 加入系统配置")
+
 // ssh prepares an SSH process to the environment. forwarding keeps the
 // forwards the arguments ask for; everything else refuses them.
 func (g *guestLink) ssh(ctx context.Context, forwarding bool, args ...string) *exec.Cmd {
+	return g.sshProgram(ctx, sshExecutable(), "-q", forwarding, args...)
+}
+
+// sshReporting is ssh for a connection whose caller explains its failure:
+// Some OpenSSH versions report handshake failures at INFO. The caller
+// classifies the bounded output rather than exposing raw diagnostics.
+func (g *guestLink) sshReporting(ctx context.Context, program string, args ...string) *exec.Cmd {
+	return g.sshProgram(ctx, program, "-oLogLevel=INFO", false, args...)
+}
+
+func (g *guestLink) sshProgram(ctx context.Context, program, verbosity string, forwarding bool, args ...string) *exec.Cmd {
 	cfg := filepath.Join(g.place.instanceDir(), "ssh.config")
 	forwards := "ClearAllForwardings=yes"
 	if forwarding {
 		forwards = "ClearAllForwardings=no"
 	}
-	base := []string{"-q", "-e", "none", "-F", cfg, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "PermitLocalCommand=no", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ForwardAgent=no", "-o", "IdentityAgent=none", "-o", "ForwardX11=no", "-o", forwards, "-o", "ControlPath=none"}
-	cmd := exec.CommandContext(ctx, sshExecutable(), append(base, args...)...)
+	base := []string{verbosity, "-e", "none", "-F", cfg, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "PermitLocalCommand=no", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ForwardAgent=no", "-o", "IdentityAgent=none", "-o", "ForwardX11=no", "-o", forwards, "-o", "ControlPath=none"}
+	cmd := exec.CommandContext(ctx, program, append(base, args...)...)
+	if program == "" {
+		// No trusted client: fail at Start rather than look ssh up anywhere.
+		cmd.Err = errSSHUnavailable
+	}
 	cmd.Env = sshEnvironment()
 	host.HideCommandWindow(cmd)
 	return cmd

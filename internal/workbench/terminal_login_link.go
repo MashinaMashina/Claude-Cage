@@ -59,6 +59,11 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.op.TryLock() {
+		requestError(w, errTerminalBusy)
+		return
+	}
+	defer s.op.Unlock()
 	a, err := s.accountForRoute(terminal.accountID())
 	if err != nil {
 		requestError(w, err)
@@ -68,6 +73,18 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	if terminal.loginGuestID != "" {
 		// Match the official CLI helper's private browser and cleanup key.
 		login = terminal.loginGuestID
+	}
+	if a.BrowserProfile {
+		if err := s.openAccountBrowserPage(r.Context(), a, input.URL); err != nil {
+			requestError(w, err)
+			return
+		}
+		terminal.mu.Lock()
+		terminal.loginRequested = time.Now()
+		terminal.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		jsonReply(w, map[string]string{"desktop_instance_id": a.DesktopInstanceID, "account_id": a.ID})
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()

@@ -6,6 +6,7 @@ import {
   bulkToggleNodesInRelayHop,
   canSwapTwoHopRoute,
   hasConfiguredRelays,
+  hopCandidateIDs,
   hopsEqual,
   isMultiNodeHop,
   moveNodeInRelayHop,
@@ -163,4 +164,14 @@ test("switching single mode and back preserves remembered relays without exit co
     restoreChainRoute(nodeHop("exit1"), [relayHop({ source_id: "deleted-source" })], sources, usableIDs),
     [relayHop(), nodeHop("exit1")],
   );
+});
+
+test("a node with an unresolved dialer needs a preceding relay", () => {
+  const sources = [{ id: "src", nodes: [{ id: "a" }, { id: "b" }, { id: "exit", relay_required: true }] }];
+  const ids = new Set(["a", "b", "exit"]);
+  assert.equal(validateRouteHops([nodeHop("exit")], sources, ids).valid, false);
+  const route = [relayHop({ source_id: "src" }), nodeHop("exit")];
+  assert.equal(validateRouteHops(route, sources, ids).valid, true);
+  assert.deepEqual(hopCandidateIDs(route[0], route, sources, ids), ["a", "b"]);
+  assert.equal(validateRouteHops([relayHop({ node_ids: ["exit"] }), nodeHop("a")], sources, ids).valid, false);
 });

@@ -9,8 +9,12 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/lima-vm/lima/v2/pkg/osutil"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/durable"
 )
+
+func processStartToken(pid int) string { return osutil.ProcessStartToken(pid) }
 
 type runningProfile struct {
 	PID         int    `json:"pid"`

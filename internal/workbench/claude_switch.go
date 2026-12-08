@@ -284,7 +284,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		if !strings.HasPrefix(result.Transcript, "/") {
 			return fail(errors.New("原会话历史未确认，未启动目标账号"))
 		}
-		if old := s.terminals.get(record.TerminalID); old != nil {
+		if old := s.recordTerminal(record); old != nil {
 			s.terminals.remove(old.id)
 		}
 		record.Executions = append(record.Executions, sw.Source)

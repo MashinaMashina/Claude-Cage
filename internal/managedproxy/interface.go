@@ -138,10 +138,10 @@ func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool
 
 // BindInterface changes only the core's host transport. MATCH routing and
 // proxy credentials remain intact; this does not create a guest direct route.
-// Direct proxy nodes whose literal server IP is routed via Tailscale or a
-// directly attached private subnet on another host interface get a per-node
-// interface-name so they follow the host's route to that node while DNS and
-// public proxy nodes remain pinned to the physical uplink.
+// Direct proxy nodes whose server (literal IP or resolved hostname) is routed
+// via Tailscale or a directly attached private subnet on another host interface
+// get a per-node interface-name so they follow the host's route to that node
+// while DNS and public proxy nodes remain pinned to the physical uplink.
 func BindInterface(data []byte, name string) ([]byte, error) {
 	if name == "" {
 		return nil, errors.New("缺少物理网卡，不能启动代理")
@@ -155,12 +155,25 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 	// This pass writes the runtime copy of every node, so nodes imported by
 	// earlier versions also get their SSH host key algorithms here.
 	var resolver *nodeInterfaceResolver
+	dnsConfig := extractNodeDNSConfigFromMap(config)
 	if nodes, ok := config["proxies"].([]any); ok {
+		directServers := make([]string, 0, len(nodes))
+		for _, item := range nodes {
+			if node, ok := item.(map[string]any); ok {
+				dialerProxy, _ := node["dialer-proxy"].(string)
+				if strings.TrimSpace(dialerProxy) == "" {
+					if server, _ := node["server"].(string); server != "" {
+						directServers = append(directServers, server)
+					}
+				}
+			}
+		}
+		prefetchNodeHosts(directServers, name, dnsConfig, &resolver, true)
 		for _, item := range nodes {
 			if node, ok := item.(map[string]any); ok {
 				server, _ := node["server"].(string)
 				dialerProxy, _ := node["dialer-proxy"].(string)
-				if routed := resolveNodeInterface(server, dialerProxy, name, &resolver); routed != "" {
+				if routed, _ := resolveNodeInterface(server, dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
 					node["interface-name"] = routed
 				} else if _, bound := node["interface-name"]; bound {
 					node["interface-name"] = name
@@ -186,7 +199,13 @@ func (f *routeField) UnmarshalYAML(node *yaml.Node) error {
 
 type runtimeBindings struct {
 	Interface string `yaml:"interface-name"`
-	Proxies   []struct {
+	IPv6      bool   `yaml:"ipv6"`
+	DNS       struct {
+		DefaultNameserver           []string            `yaml:"default-nameserver"`
+		ProxyServerNameserver       []string            `yaml:"proxy-server-nameserver"`
+		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
+	} `yaml:"dns"`
+	Proxies []struct {
 		Server      string     `yaml:"server"`
 		DialerProxy routeField `yaml:"dialer-proxy"`
 		Interface   routeField `yaml:"interface-name"`
@@ -231,15 +250,36 @@ func BindingMatches(path, physical string) bool {
 		return false
 	}
 	local := newLocalServers()
-	var resolver *nodeInterfaceResolver
+	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
 		if proxy.DialerProxy.invalid || proxy.Interface.invalid || local.contains(proxy.Server) {
 			return false
 		}
-		want := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, &resolver)
+		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
+			directServers = append(directServers, proxy.Server)
+		}
+	}
+	var resolver *nodeInterfaceResolver
+	dnsConfig := newNodeDNSConfig(
+		config.IPv6,
+		config.DNS.ProxyServerNameserver,
+		config.DNS.DefaultNameserver,
+		config.DNS.ProxyServerNameserverPolicy,
+	)
+	prefetchNodeHosts(directServers, physical, dnsConfig, &resolver, false)
+	for _, proxy := range config.Proxies {
+		want, inconclusive := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
 		have := proxy.Interface.value
 		if have == physical {
 			have = ""
+		}
+		if inconclusive {
+			// Preserve an existing binding across transient DNS failures as long
+			// as any non-physical bound interface is still an active candidate.
+			if have != "" && (resolver == nil || !resolver.hasActiveCandidateInterface(have, physical)) {
+				return false
+			}
+			continue
 		}
 		if have != want {
 			return false

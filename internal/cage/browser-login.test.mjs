@@ -198,3 +198,28 @@ test("formatCDPDiagnostic rewrites only fixed CDP methods and leaves hostnames u
     "Browser command timed out: Page/navigate at example.com",
   );
 });
+
+test("a signed-in Claude homepage can resume its own Code authorization in the same tab", async () => {
+  const navigations = [];
+  let targets = 0;
+  const browser = new LoginBrowser(async (method, params, session) => {
+    if (method === "Target.createBrowserContext") return { browserContextId: "context-" + targets };
+    if (method === "Target.createTarget") return { targetId: "tab-" + ++targets };
+    if (method === "Page.navigate") navigations.push([session, params.url]);
+    return {};
+  });
+  const id = "a".repeat(24);
+  const url = "https://claude.com/cai/oauth/authorize?state=fixture";
+  await browser.open(id, url, async () => "original");
+  const tab = browser.tab({ targetId: "tab-1", url: "https://claude.ai/new", title: "private" });
+  const popup = browser.tab({ targetId: "popup", openerId: "tab-1", url: "https://claude.ai/new" });
+  assert.equal(popup.resumeAuthorization, false);
+  await assert.rejects(browser.resumeAuthorization("popup", async () => "popup-session"));
+  assert.equal(tab.resumeAuthorization, true);
+  assert.equal(JSON.stringify(tab).includes("fixture"), false);
+  await browser.resumeAuthorization("tab-1", async () => "original");
+  assert.deepEqual(navigations, [["original", url], ["original", url]]);
+  assert.equal(targets, 1);
+  await browser.finish(id);
+  await assert.rejects(browser.resumeAuthorization("tab-1", async () => "original"));
+});

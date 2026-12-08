@@ -39,6 +39,52 @@ test("manual order overrides activity and pinning, survives terminal ID changes"
   const rows = projectSessionRows([], [...sessions, { id: "new", active: true }], {}, manual, new Map());
   assert.deepEqual(keys(rows), [...manual, "session:new"]);
 });
+test("invalid saved manual order falls back to normal ordering", () => {
+  const rows = projectSessionRows([], sessions, {}, "invalid", new Map());
+  assert.deepEqual(keys(rows), ["session:two", "session:one", "session:three"]);
+});
+test("the first live match and manual rank win without losing orphaned terminals", () => {
+  const history = [{ id: "known", active: true }, { id: "known", pinned: true }, { id: "other" }];
+  const tabs = [
+    { id: "closed", cli_session_id: "known", closed: true },
+    { id: "first", cli_session_id: "known" },
+    { id: "second", cli_session_id: "known" },
+    { id: "orphan", cli_session_id: "missing", closed: true },
+    { id: "unattached" },
+  ];
+  const rows = projectSessionRows(tabs, history, { orphan: { pinned: true } },
+    ["session:known", "session:other", "session:known"], new Map());
+  assert.deepEqual(rows.map(row => row.id), ["first", "first", "session:other", "orphan", "unattached"]);
+  assert.ok(rows.slice(0, 2).every(row => row.sessionActive && !row.sessionPinned));
+  assert.equal(rows[3].sessionPinned, true);
+});
+test("manual ranking and session lookups use bounded indexed reads", () => {
+  const count = 512;
+  let idReads = 0, orderReads = 0;
+  const history = Array.from({ length: count }, (_, i) => ({
+    get id() { idReads++; return `s${i}`; },
+  }));
+  const manual = new Proxy(Array.from({ length: count }, (_, i) => `session:s${count - i - 1}`), {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) orderReads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const rows = projectSessionRows([], history, {}, manual, new Map());
+  assert.equal(rows.length, count);
+  assert.equal(rows[0].cli_session_id, `s${count - 1}`);
+  assert.ok(idReads < count * 8, `session IDs were read ${idReads} times`);
+  assert.ok(orderReads < count * 8, `manual order was read ${orderReads} times`);
+});
+test("sorts 8,000 historical sessions in reverse manual order", t => {
+  const count = 8000;
+  const history = Array.from({ length: count }, (_, i) => ({ id: `s${i}`, title: `Session ${i}` }));
+  const manual = history.map(session => `session:${session.id}`).reverse();
+  const start = performance.now();
+  const rows = projectSessionRows([], history, {}, manual, new Map());
+  t.diagnostic(`8,000 sessions: ${(performance.now() - start).toFixed(2)} ms`);
+  assert.deepEqual(keys(rows), manual);
+});
 test("a session opened from a completion notification stays in its collapsed project list", () => {
   // #1088: the new session is first seen after the project's existing history,
   // rises to the top only while its turn runs, and falls back when it completes.

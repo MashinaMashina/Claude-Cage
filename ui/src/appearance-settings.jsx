@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import { useAppearance } from "./appearance";
-import { isLinux, isWindows } from "./platform.mjs";
+import { isLinux, isMac, isWindows } from "./platform.mjs";
 import {
   colorGroups,
   colorTokens,
@@ -34,14 +34,13 @@ import {
   systemUIFont,
   systemCodeFont,
   themeVariables,
+  uiFontSuggestionsForPlatform,
 } from "./appearance-state.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
 const codeFontSuggestions = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono"];
 const windowsCodeFontSuggestions = ["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono"];
-const uiFontSuggestions = isWindows
-  ? ["Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Arial"]
-  : ["system-ui", "PingFang SC", "Helvetica Neue", "Arial"];
+const uiFontSuggestions = uiFontSuggestionsForPlatform({ isWindows, isLinux });
 const linuxCodeFontSuggestions = [
   "Sarasa Mono SC", "Noto Sans Mono CJK SC", "Noto Sans Mono",
   "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono",
@@ -393,7 +392,7 @@ function ThemeCard({ variant, value, active, onChange, codeFonts }) {
               {codeFonts.map((name) => <option key={name} value={name} />)}
             </InlineSelect>
           </label>
-          {!isWindows && (
+          {isMac && (
             <label className="appearance-switch">
               <span>{tr("半透明侧栏")}</span>
               <input
@@ -813,7 +812,7 @@ export function AppearanceSettings() {
               />
             </label>
           </SettingRow>
-          {!isWindows && (
+          {isMac && (
             <SettingRow label={tr("字体平滑")}>
               <label className="appearance-switch">
                 <input

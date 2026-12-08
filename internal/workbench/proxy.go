@@ -24,6 +24,7 @@ import (
 var (
 	validateProxyCore    = managedproxy.Validate
 	startProxyCore       = managedproxy.Start
+	stopProxyCore        = managedproxy.Stop
 	fetchProxySource     = managedproxy.Fetch
 	proxyCorePath        = managedproxy.CorePath
 	readRelayGroupActive = func(ctx context.Context, profile, groupName string) string {
@@ -87,6 +88,9 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 				// Local nodes can be edited in place, so the form shows their
 				// address. Credentials and other options are never returned.
 				node["server"], node["port"] = n.Config["server"], n.Config["port"]
+			}
+			if n.NeedsRelay() {
+				node["relay_required"] = true
 			}
 			if reason := blocked[n.ID]; reason != "" {
 				node["blocked_reason"] = reason
@@ -167,7 +171,11 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 			state, label = "migration_required", "需要迁移代理节点"
 		}
 	}
-	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
+	port := p.Port
+	if p.AutoPort && p.Revision == "" {
+		port = 0
+	}
+	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
 }
 func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("action") == "import-local" && !s.requireLocalConfigAccess(w, r) {
@@ -188,6 +196,7 @@ func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := checkProxyInput(action, input); err != nil {
+		w.Header().Set("X-Cage-Recovery", agentCapabilitiesRecovery)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -407,6 +416,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return errors.New("代理端口应为 1024–65535")
 			}
 			p.Port = in.Port
+			p.AutoPort = false
 		}
 		return s.applyProxy(p, cfg, resumeVersion, action != "restart")
 	}
@@ -467,7 +477,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		candidate := p
 		if candidate.Selected == "" {
-			candidate.Selected = in.NodeID
+			candidate = p.ForNodeValidation(in.NodeID)
 		}
 		if err = validateProxyCore(ctx, s.profile, candidate); err != nil {
 			return err
@@ -569,9 +579,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			if index >= 0 && in.ID != "" {
 				added = p.Sources[index]
 			}
-			candidate.Selected = added.Nodes[0].ID
-			candidate.Chain = nil
-			candidate.RouteHops = nil
+			candidate = p.ForNodeValidation(added.Nodes[0].ID)
 		}
 		if err = validateProxyCore(ctx, s.profile, candidate); err != nil {
 			s.proxySourceFailure(in.ID, err)
@@ -649,6 +657,8 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	if err != nil {
 		return err
 	}
+	vmRunning := s.vmRunning()
+	firstAutoPort := p.AutoPort && p.Revision == ""
 	s.setMessage("正在验证节点配置…")
 	// The core resolves with the same endpoints as guest DNS and the DNS check.
 	p.GuestDNS, p.BootstrapDNS = old.DNSEndpoints(), old.BootstrapEndpoints()
@@ -657,7 +667,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	}
 	// Changing the endpoint requires an environment restart; node-only switches
 	// keep its SSH sessions and VM alive and revoke the gate synchronously.
-	restartVM := s.vmRunning() && old.ProxyURL != p.Endpoint()
+	restartVM := vmRunning && (firstAutoPort || old.ProxyURL != p.Endpoint())
 	if err := s.closeProxyGate("代理节点切换中，旧连接及检测授权已关闭"); err != nil {
 		return err
 	}
@@ -667,8 +677,22 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		}
 	}
 	s.setMessage("正在应用内置代理节点…")
-	if err := managedproxy.Stop(s.profile); err != nil {
+	if err := stopProxyCore(s.profile); err != nil {
 		return err
+	}
+	// Only test the preferred port after this profile has released its own
+	// listeners. Its old route may differ from the one being applied.
+	var releasePort func()
+	if p.AutoPort && (firstAutoPort || !vmRunning) {
+		preferred := p.Port
+		if firstAutoPort {
+			preferred = 0
+		}
+		p.Port, releasePort, err = managedproxy.ReserveMixedPort(preferred)
+		if err != nil {
+			return fmt.Errorf("无法为内置代理分配独立端口：%w", err)
+		}
+		defer releasePort()
 	}
 	committed := false
 	defer func() {
@@ -689,6 +713,9 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	cfg.ProxyRevision = p.Revision
 	if err := writePrivate(s.configPath, cfg); err != nil {
 		return err
+	}
+	if releasePort != nil {
+		releasePort()
 	}
 	if err := startProxyCore(ctx, s.profile, p); err != nil {
 		return err
@@ -744,27 +771,18 @@ const (
 	proxyDelayFallbackURL = "https://cp.cloudflare.com/generate_204"
 )
 
-// coreDelay asks the running core to time one node against one target.
-func coreDelay(ctx context.Context, profile, nodeID, target string) (int, error) {
-	var v struct {
-		Delay int `json:"delay"`
-	}
-	err := managedproxy.API(ctx, profile, "GET", "/proxies/"+url.PathEscape(nodeID)+"/delay?timeout=5000&url="+url.QueryEscape(target), nil, &v)
-	return v.Delay, err
-}
-
 // measureProxyDelay times one node and returns the target that answered.
 // Only a timeout falls back: an unloaded node or an upstream connection error
 // would fail the same way on any target. Tests replace it.
 var measureProxyDelay = func(ctx context.Context, profile, nodeID string) (int, string, error) {
-	delay, err := coreDelay(ctx, profile, nodeID, proxyDelayPrimaryURL)
+	delay, err := managedproxy.ProbeDelay(ctx, profile, nodeID, proxyDelayPrimaryURL)
 	if err == nil {
 		return delay, proxyDelayPrimaryURL, nil
 	}
 	if !managedproxy.DelayTimedOut(err) || ctx.Err() != nil {
 		return 0, "", managedproxy.DelayError(err)
 	}
-	delay, fallbackErr := coreDelay(ctx, profile, nodeID, proxyDelayFallbackURL)
+	delay, fallbackErr := managedproxy.ProbeDelay(ctx, profile, nodeID, proxyDelayFallbackURL)
 	if fallbackErr == nil {
 		return delay, proxyDelayFallbackURL, nil
 	}
@@ -1059,9 +1077,12 @@ func (s *Server) checkProxyHealthWith(runningStage func(context.Context, string,
 		stage = "route.local_node"
 	} else if s.proxyStore.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision) != nil {
 		stage = "store.unapplied"
-	} else if stage = runningStage(ctx, s.profile, p); stage == "" {
-		s.scheduleProxyHealthRecovery(ctx, cfg.Fingerprint())
-		return
+	} else {
+		stage = runningStage(ctx, s.profile, p)
+		coreReady := stage == ""
+		if s.observeCoreForRecovery(ctx, cfg.Fingerprint(), coreReady) || coreReady {
+			return
+		}
 	}
 	s.mu.Lock()
 	previouslyOpen := s.safety.Gate != nil && s.safety.Gate.Mode == cage.GateOpen
@@ -1079,49 +1100,58 @@ func (s *Server) checkProxyHealthWith(runningStage func(context.Context, string,
 	}
 }
 
-// After a transient proxy health check failure closes the gate, a recovered
-// core never reopens networking directly: it schedules one ordinary full
-// safety recheck for that exact closed gate epoch and configuration.
-func (s *Server) scheduleProxyHealthRecovery(ctx context.Context, configuration string) {
+// observeCoreForRecovery returns true if the live gate is already closed.
+// An unhealthy core must not revoke an already closed gate again: that would
+// replace its epoch and discard the outstanding recovery or policy failure.
+func (s *Server) observeCoreForRecovery(ctx context.Context, configuration string, coreReady bool) bool {
 	s.mu.Lock()
-	paused, closing, ready := s.networkPaused, s.closing, s.ready
 	gate := s.safety.Gate
-	pauseVersion := s.safety.pauseVersion
 	existing := s.recovery
+	pauseVersion := s.safety.pauseVersion
 	s.mu.Unlock()
-	if paused || closing || !ready || gate == nil || gate.Mode != cage.GateClosed || gate.Reason != proxyNotReadyReason || gate.Configuration != configuration || gate.Report == nil {
-		return
+	if gate == nil || gate.Mode != cage.GateClosed || gate.Configuration != configuration {
+		return false
 	}
-	if recoveryMatches(existing, *gate, configuration, paused, pauseVersion) {
-		return
+	if coreReady && !existing.coreUnavailable && (gate.Reason != proxyNotReadyReason ||
+		recoveryMatches(existing, *gate, configuration, false, pauseVersion)) {
+		return false // A steady healthy tick cannot advance the queue.
 	}
 	client, err := s.gateClient()
 	if err != nil {
-		return
+		return false
 	}
 	state, err := client.Status(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	s.publishGate(state)
-	if state.Mode != cage.GateClosed || state.Reason != proxyNotReadyReason || state.Configuration != configuration || state.Report == nil {
-		return
+	if state.Mode != cage.GateClosed || state.Configuration != configuration {
+		return false
 	}
 	s.mu.Lock()
-	if s.networkPaused || s.closing || !s.ready ||
-		s.safety.pauseVersion != pauseVersion ||
-		s.safety.Gate == nil || s.safety.Gate.RunID != state.RunID || s.safety.Gate.Epoch != state.Epoch || s.safety.Gate.Mode != cage.GateClosed ||
-		recoveryMatches(s.recovery, state, configuration, s.networkPaused, s.safety.pauseVersion) {
-		s.mu.Unlock()
-		return
+	defer s.mu.Unlock()
+	if s.networkPaused || s.closing || !s.ready || state.Report == nil ||
+		s.safety.pauseVersion != pauseVersion || s.recovery != existing ||
+		s.safety.Gate == nil || s.safety.Gate.RunID != state.RunID || s.safety.Gate.Epoch != state.Epoch {
+		return true
 	}
-	s.recovery = networkRecovery{
-		RunID:         state.RunID,
-		Configuration: state.Configuration,
-		Epoch:         state.Epoch,
-		PauseVersion:  s.safety.pauseVersion,
-		Next:          time.Now().Add(15 * time.Second),
+	if recoveryMatches(existing, state, configuration, false, pauseVersion) {
+		s.recovery.coreUnavailable = !coreReady
+		now := time.Now()
+		if coreReady && existing.coreUnavailable && !existing.coreRecoveryAdvanced &&
+			existing.Attempts > 0 && existing.Next.After(now.Add(15*time.Second)) {
+			s.recovery.coreRecoveryAdvanced = true
+			s.recovery.Next = now
+			diagnostics.Log("info", "network", "proxy core ready; pending full recheck advanced")
+		}
+		return true
 	}
-	s.mu.Unlock()
-	diagnostics.Log("warn", "network", "temporary monitoring failure; full recheck scheduled: "+state.Reason)
+	if coreReady && state.Reason == proxyNotReadyReason {
+		s.recovery = networkRecovery{
+			RunID: state.RunID, Configuration: state.Configuration, Epoch: state.Epoch,
+			PauseVersion: pauseVersion, Next: time.Now().Add(15 * time.Second),
+		}
+		diagnostics.Log("warn", "network", "temporary monitoring failure; full recheck scheduled: "+state.Reason)
+	}
+	return true
 }

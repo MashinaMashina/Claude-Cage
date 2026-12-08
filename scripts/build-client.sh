@@ -23,6 +23,8 @@ destination="$output_root/build-$(date +%Y%m%d-%H%M%S)-$suffix"
 
 if [[ "$platform" == macos ]]; then
   source scripts/macos-build-env.sh
+  # npm ci reads ui/package-lock.json only when the UI is built (#1443).
+  [[ "$skip_ui" == true ]] || macos_check_node
   macos_prepare_caches
   macos_check_toolchain
 fi

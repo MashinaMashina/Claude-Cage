@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -977,4 +978,53 @@ func TestScanAbsoluteProviderPaths(t *testing.T) {
 			t.Fatalf("provider cache read through escaping link: %s", mustJSON(t, c))
 		}
 	})
+}
+
+func TestPlainScanKeepsCurrentConfigsWithinLimit(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 40; i++ {
+		writeConfig(t, root, fmt.Sprintf("A%02d.yaml", i), testNode)
+	}
+	current := []string{"config.json", "config.yaml", "gui-config.json"}
+	if runtime.GOOS == "windows" {
+		current = []string{"Config.YAML", "Gui-Config.JSON", "config.json"}
+	}
+	for _, name := range current {
+		writeConfig(t, root, name, testNode)
+	}
+	got := Scan([]Location{{Client: "Clash", Directory: root, Layout: Plain}}, []byte("test"))
+	if len(got) != 32 {
+		t.Fatalf("got %d entries; want 32", len(got))
+	}
+	for i, c := range got {
+		want := ""
+		if i < len(current) {
+			want = current[i]
+		} else {
+			want = fmt.Sprintf("A%02d.yaml", i-len(current))
+		}
+		if c.Name != want || c.Current != (i < len(current)) || c.Nodes != 1 || c.Error != "" {
+			t.Fatalf("entry %d: name=%q current=%t nodes=%d error=%q, want %q", i, c.Name, c.Current, c.Nodes, c.Error, want)
+		}
+	}
+}
+
+func TestMacVortexSharedCacheNotice(t *testing.T) {
+	home := t.TempDir()
+	locs := Locations("darwin", home, "", "")
+	key := []byte("test")
+	if got := Scan(locs, key); len(got) != 0 {
+		t.Fatalf("unexpected initial entries: %d", len(got))
+	}
+	dir := filepath.Join(home, ".config", "com.vortex.helper")
+	for _, content := range []string{"fixture-private-token", testNode} {
+		writeConfig(t, dir, "config.yaml", content)
+		got := Scan(locs, key)
+		if len(got) != 1 || !got[0].MigrationGuide || got[0].Error == "" || got[0].Nodes != 0 || len(got[0].Data) != 0 || got[0].Refreshable || strings.Contains(mustJSON(t, got), "fixture-private-token") {
+			t.Fatalf("unexpected notice: %s", mustJSON(t, got))
+		}
+	}
+	if got := Scan(Locations("windows", home, "", ""), key); len(got) != 0 {
+		t.Fatal("macOS cache reported on Windows")
+	}
 }

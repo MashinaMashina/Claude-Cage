@@ -331,3 +331,48 @@ dns:
 		t.Fatal("refresh did not remove old source DNS")
 	}
 }
+
+func TestProxyImportPendingGroupWithNoSelectedRoute(t *testing.T) {
+	s := testServer(t)
+	store, _ := managedproxy.Load(s.profile)
+	store.Selected, store.Revision = "", ""
+	if err := store.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("CAGE_PROXY_INTEGRATION") != "1" {
+		old := validateProxyCore
+		t.Cleanup(func() { validateProxyCore = old })
+		validateProxyCore = func(_ context.Context, profile string, candidate managedproxy.Store) error {
+			_, err := candidate.Runtime(profile)
+			return err
+		}
+	}
+	const content = `proxies:
+  - {name: residential, type: http, server: 203.0.113.1, port: 8080, dialer-proxy: Dynamic}
+proxy-groups:
+  - {name: Dynamic, type: url-test, include-all: true, filter: private-filter}
+`
+	if err := s.changeProxy("import", proxyInput{Name: "dynamic", Content: content}, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, "GET", "/api/proxy", s.origin, "", true)
+	var view struct {
+		Selected string
+		Sources  []struct {
+			Nodes []struct {
+				Name          string
+				RelayRequired bool `json:"relay_required"`
+			}
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || view.Selected != "" || len(view.Sources) != 2 || len(view.Sources[1].Nodes) != 1 {
+		t.Fatal("pending exit missing from status")
+	}
+	n := view.Sources[1].Nodes[0]
+	if n.Name != "residential" || !n.RelayRequired || strings.Contains(w.Body.String(), "private-filter") {
+		t.Fatal("incorrect pending status", n)
+	}
+}

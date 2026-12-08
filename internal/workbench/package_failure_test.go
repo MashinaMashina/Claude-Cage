@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,53 @@ func TestPackageInstallFailureBoundsAndRedacts(t *testing.T) {
 	}
 	if len(msg) > 1500 || strings.Count(msg, "noise") > aptTailLines {
 		t.Fatalf("not bounded: %d", len(msg))
+	}
+}
+
+// The first-boot Debian dependency script runs under cloud-init, and Lima
+// relays its output as `[cloud-init] …` lines, bare or inside logrus msg="…".
+// Its APT marker must still name the stage, not end as a bare exit 1 (#1486).
+func TestPackageInstallFailureReadsCloudInitRelayedMarker(t *testing.T) {
+	guest := []string{
+		"Updating Debian APT 3.0.3 to a version with the delayed-item memory fix...",
+		"Get:1 http://deb.debian.org/debian-security trixie-security/main amd64 apt amd64 3.0.4 [1,404 kB]",
+		"Err:2 http://deb.debian.org/debian-security trixie-security/main amd64 libapt-pkg7.0 amd64 3.0.4",
+		"  403  Forbidden [IP: 151.101.2.132 80]",
+		"E: Failed to fetch http://deb.debian.org/debian-security/pool/updates/main/a/apt/libapt-pkg7.0_3.0.4_amd64.deb  403  Forbidden [IP: 151.101.2.132 80]",
+		"E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+		"APT_FAILED exit=100 command=apt-get install -y --only-upgrade --no-install-recommends apt libapt-pkg7.0",
+		"+ CODE=1",
+		"+ exit 1",
+	}
+	logrus := func(s string) string {
+		return `time="2026-12-04T10:00:00+08:00" level=info msg=` + strconv.Quote("[cloud-init] "+s)
+	}
+	for name, wrap := range map[string]func(string) string{
+		"logrus": logrus,
+		"bare":   func(s string) string { return "[cloud-init] " + s },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log strings.Builder
+			for _, line := range guest {
+				log.WriteString(wrap(line) + "\n")
+			}
+			log.WriteString("Error: Failed to start base VM. Full log: local diagnostic logs\n")
+			err := packageInstallFailure("安装基础依赖", errors.New("exit status 1"), log.String())
+			if err == nil {
+				t.Fatal("a relayed APT marker fell back to the bare exit status")
+			}
+			msg := err.Error()
+			for _, want := range []string{"安装基础依赖失败", "APT 未能从软件源下载部分文件", "失败命令：apt-get install", "涉及软件包：apt libapt-pkg7.0", "403  Forbidden", "可复用缓存"} {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("missing %q: %s", want, msg)
+				}
+			}
+			for _, bad := range []string{"deb.debian.org", "151.101", "http://", "time=", "msg=", "[cloud-init]", "退出码"} {
+				if strings.Contains(msg, bad) {
+					t.Fatalf("leaked %q: %s", bad, msg)
+				}
+			}
+		})
 	}
 }
 

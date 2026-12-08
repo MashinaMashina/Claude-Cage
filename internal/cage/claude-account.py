@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Launch the official guest CLI and export only its subscription status fields."""
+import errno
 import runpy
 from datetime import datetime
 import hashlib
@@ -9,7 +10,6 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -20,8 +20,9 @@ from urllib.parse import urlsplit
 _controller_context = {**os.environ, **globals().get("_controller_context", {})}
 runtime_source = Path(__file__).resolve()
 runtime_path = runtime_source.with_name("client_runtime.py")
-if not runtime_path.exists():
-    runtime_path = runtime_source.parent.parent / "client_runtime.py"
+# The Debian guest keeps this helper under libexec and the runtime under bin.
+runtime_path = next((path for path in (runtime_path, runtime_source.parent.parent / "bin/client_runtime.py",
+                                       runtime_source.parent.parent / "client_runtime.py") if path.is_file()), runtime_path)
 _runtime = runpy.run_path(runtime_path, init_globals={"_controller_context": _controller_context})
 PRIVATE_MODE = _runtime.get("PRIVATE_MODE", 0o700)
 
@@ -35,14 +36,14 @@ if os.name == "nt":
 else:
     import fcntl
 
-SHIM = "/usr/local/lib/cage-claude-bin"
-OPEN = "/usr/local/libexec/cage-cli/bin/cage-open" if sys.platform == "darwin" else "/usr/local/bin/cage-open"
-HELPER = "/usr/local/bin/cage-claude-account"
+SHIM = "/usr/local/libexec/claude-wrapper"
+OPEN = "/usr/local/bin/xdg-open"
+HELPER = "/usr/local/libexec/claude-account"
 DEFAULT = "default"
 
 
 def shared_root():
-    return Path(_controller_context["CAGE_CLI_SHARED_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/cage/claude-shared"
+    return Path(_controller_context["CAGE_CLI_SHARED_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/workbench/claude-shared"
 
 
 class SharedResourceConflict(ValueError):
@@ -67,10 +68,14 @@ class ClaudeCLINotInstalled(ValueError):
     pass
 
 
+class ClaudeCLIInstalling(ValueError):
+    pass
+
+
 def profile(account_id):
     if account_id != DEFAULT and not re.fullmatch("[0-9a-f]{24}", account_id):
         raise ValueError("invalid account ID")
-    root = Path(_controller_context["CAGE_CLI_ACCOUNT_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/cage/claude-accounts"
+    root = Path(_controller_context["CAGE_CLI_ACCOUNT_ROOT"]) if os.name == "nt" else Path.home() / ".local/share/workbench/claude-accounts"
     return root / account_id
 
 
@@ -83,8 +88,6 @@ def cli_environment(base):
     # Executing the real binary must never recurse into the terminal's claude shim.
     path = [p for p in env.get("PATH", os.defpath).split(os.pathsep) if p and p != SHIM]
     env["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), *path])
-    if sys.platform == "darwin" and Path("/usr/local/libexec/cage-cli/bin/claude").is_file():
-        env["PATH"] = "/usr/local/libexec/cage-cli/bin:/usr/local/bin:" + env["PATH"]
     if base.name == DEFAULT:
         # Let Claude resolve its normal ~/.claude.json and ~/.claude itself.
         # Preserve provider variables: an API-authenticated shell is not a
@@ -146,6 +149,15 @@ def recover_login(binary, target, source_id, expected, *, archive=False):
         raise ValueError("recovery requires distinct private profiles")
     source = profile(source_id)
     env = cli_environment(target)
+    destination = config_directory(target) / ".credentials.json"
+    # Credentials the CLI is about to report as signed out, such as an expired
+    # login. Only these exact bytes may be replaced below.
+    stale = None
+    if not archive and not destination.is_symlink():
+        try:
+            stale = destination.read_bytes()
+        except FileNotFoundError:
+            pass
     # auth status itself initializes .claude.json in an empty profile. A new
     # archive needs to publish its verified identity before the CLI first runs.
     if not archive or any(config_directory(target).iterdir()):
@@ -158,7 +170,6 @@ def recover_login(binary, target, source_id, expected, *, archive=False):
     if not expected or subject(authenticated) != expected:
         return {"logged_in": False}
     credential = config_directory(source) / ".credentials.json"
-    destination = config_directory(target) / ".credentials.json"
     paths = [target, config_directory(target), credential]
     if source_id != DEFAULT:
         paths += [source, config_directory(source)]
@@ -195,7 +206,28 @@ def recover_login(binary, target, source_id, expected, *, archive=False):
             shutil.copyfileobj(stream, temporary)
         temporary.flush()
         os.fsync(temporary.fileno())
-        os.link(temporary.name, destination)
+        try:
+            os.link(temporary.name, destination)
+        except FileExistsError as exists:
+            if stale is None:
+                raise
+            # Take whatever is there now out of the way in one step, then
+            # publish with the same link that never overwrites a login.
+            aside = temporary.name + ".expired"
+            os.rename(destination, aside)
+            if Path(aside).read_bytes() == stale:
+                try:
+                    os.link(temporary.name, destination)
+                finally:
+                    os.unlink(aside)
+            else:
+                # A login finished after the signed-out reading: put it back.
+                try:
+                    os.link(aside, destination)
+                except FileExistsError:
+                    pass
+                os.unlink(aside)
+                raise exists
     # The CLI can refresh or replace this path independently of the controller.
     # Retain published credentials on failure: checking file identity before an
     # unlink cannot prevent deleting a concurrent login's replacement.
@@ -453,7 +485,7 @@ def query_usage(binary, env, base, expected):
     status = "error"
     summary = {}
     options = ["--setting-sources", "user", "--settings", '{"disableAllHooks":true}']
-    with tempfile.TemporaryDirectory(prefix="cage-claude-usage-") as cwd:
+    with tempfile.TemporaryDirectory(prefix="claude-usage-") as cwd:
         try:
             summary = identity(binary, env, cwd, options, timeout=4)
             if subject(summary) != expected:
@@ -1159,7 +1191,8 @@ def share_plugin_folders(base, lock_dir):
         _, data = json_snapshot(root / "known_marketplaces.json")
         if data is None:
             return False
-        neutral = plugin_paths(data, plugin_root_forms(root.parent), NEUTRAL_PLUGINS)
+        forms = [*plugin_root_forms(root.parent), *(legacy_plugin_root_forms(root.parent) if root == local_root else ())]
+        neutral = plugin_paths(data, forms, NEUTRAL_PLUGINS)
         known.append(neutral)
         for mkt_name, entry in neutral.items():
             if not shareable_marketplace_entry(mkt_name, entry):
@@ -1249,6 +1282,21 @@ def plugin_root_forms(config):
         return [real]
     alias_root = str(Path(aliased) / "plugins") + os.sep
     return [alias_root, real] if alias_root != real else [real]
+
+
+def legacy_plugin_root_forms(config):
+    """Older plugin spellings from before the user data directory moved to workbench."""
+    if os.name == "nt":
+        return []
+    workbench = Path.home() / ".local/share/workbench/claude-accounts"
+    try:
+        rel = config.relative_to(workbench)
+    except ValueError:
+        return []
+    former = Path.home() / ".local/share/cage/claude-accounts" / rel
+    owner = hashlib.sha256(str(Path.home()).encode()).hexdigest()[:16]
+    alias = Path(tempfile.gettempdir()) / ("runtime-" + owner) / "paths" / hashlib.sha256(str(former.absolute()).encode()).hexdigest()[:32]
+    return [str(alias / "plugins") + os.sep, str(former / "plugins") + os.sep]
 
 
 def plugin_paths(value, old, new):
@@ -1369,6 +1417,7 @@ def sync_plugin_registries(base, lock_dir, record, guard=None, notices=None):
     config, common = config_directory(base), Path.home() / ".claude"
     local_root, common_root = config / "plugins", common / "plugins"
     local_forms, common_forms = plugin_root_forms(config), plugin_root_forms(common)
+    local_read_forms = [*local_forms, *legacy_plugin_root_forms(config)]
     bases = dict_field(record, "plugins")
     history = dict_field(record, "registry_history")
     private_marketplaces, private_plugins = set(), set()
@@ -1401,7 +1450,7 @@ def sync_plugin_registries(base, lock_dir, record, guard=None, notices=None):
         if not isinstance(local_map, dict) or not isinstance(common_map, dict):
             continue
         previous_raw = bases.get(name) if isinstance(bases.get(name), dict) else {}
-        local_neutral = plugin_paths(local_map, local_forms, NEUTRAL_PLUGINS)
+        local_neutral = plugin_paths(local_map, local_read_forms, NEUTRAL_PLUGINS)
         common_neutral = plugin_paths(common_map, common_forms, NEUTRAL_PLUGINS)
         if name == "known_marketplaces.json":
             allow = shareable_marketplace_entry
@@ -2679,6 +2728,8 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
             raise ValueError("not the default subscription configuration")
     binary = os.environ.get("CAGE_CLI_BINARY") if os.name == "nt" else shutil.which("claude", path=env["PATH"])
     if not binary:
+        if _runtime["claude_installing"]():
+            raise ClaudeCLIInstalling("Claude is being installed")
         raise ClaudeCLINotInstalled("Claude is not installed")
     if mode == "archive-login":
         # Only authentication follows a user who signs into a different account.
@@ -2696,7 +2747,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
             raise ValueError("usage requires an expected account")
         print(json.dumps(query_usage(binary, env, base, rest[0])))
         return 0
-    expected = _controller_context.get("CAGE_CLAUDE_SUBJECT")
+    expected = _controller_context.get("ACCOUNT_SUBJECT")
     if mode == "statusline":
         raw = sys.stdin.buffer.read((1 << 20) + 1)
         if len(raw) <= 1 << 20:
@@ -2725,9 +2776,9 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
             summary["quota"] = quota
         print(json.dumps(summary))
         return 0
-    owner = _controller_context.get("CAGE_LOGIN_OWNER", "")
+    owner = _controller_context.get("LOGIN_OWNER", "")
     owner_args = ["--account-id", owner] if re.fullmatch("[0-9a-f]{24}", owner) else []
-    scoped = _controller_context.get("CAGE_ACCOUNT_BROWSER")
+    scoped = _controller_context.get("ACCOUNT_BROWSER")
     if mode == "login":
         opener_dir = None
         if os.name != "nt":
@@ -2795,54 +2846,9 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
     raise ValueError("unknown operation")
 
 
-def macos_open(args):
-    login = _controller_context.get("CAGE_CLAUDE_LOGIN", "")
-    account = ""
-    while len(args) >= 3:
-        flag, value, *args = args
-        if not re.fullmatch("[a-f0-9]{24}", value):
-            return 2
-        if flag == "--login-id":
-            login = value
-        elif flag == "--account-id":
-            account = value
-        else:
-            return 2
-    if len(args) != 1:
-        return 2
-    finish = args[0] == "--finish-login"
-    if not finish:
-        from urllib.parse import urlsplit
-        url = urlsplit(args[0])
-        if len(args[0]) > 8192 or url.scheme != "https" or url.username or url.password or url.port not in (None,443):
-            return 2
-        if url.hostname not in ("claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"):
-            if not login:
-                os.execv("/usr/bin/open", ["open", args[0]])
-            return 2
-        if not login:
-            login = hashlib.sha256(args[0].encode()).hexdigest()[:24]
-    if not re.fullmatch("[0-9a-f]{24}", login):
-        return 2
-    data = {"action": "login-finish" if finish else "login-open", "login": login, "account": account}
-    if not finish:
-        data["url"] = args[0]
-    address = Path.home() / "Library/Application Support/Cage/Login/open.sock"
-    owner = address.lstat()
-    if not stat.S_ISSOCK(owner.st_mode) or owner.st_uid != os.getuid() or owner.st_mode & 0o077:
-        return 1
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(12)
-        client.connect(str(address))
-        client.sendall(json.dumps(data).encode())
-        client.shutdown(socket.SHUT_WR)
-        with client.makefile("rb") as reply:
-            return 0 if reply.read(4) == b"OK" else 1
-
-
 def entrypoint(args):
     try:
-        return macos_open(args) if sys.platform == "darwin" and Path(sys.argv[0]).name == "cage-open" else main(args)
+        return main(args)
     except KeyboardInterrupt:
         return 130
     except SharedResourceConflict as error:
@@ -2851,12 +2857,18 @@ def entrypoint(args):
         print("读取 Claude 订阅状态超时，请稍后重试；现有登录信息已保留。", file=sys.stderr)
     except SubscriptionStatusError:
         print("无法读取 Claude 订阅状态，请确认官方 CLI 可正常运行后重试；现有登录信息已保留。", file=sys.stderr)
+    except ClaudeCLIInstalling:
+        print("Claude Code 正在安装或更新，请等待完成后重试。", file=sys.stderr)
     except ClaudeCLINotInstalled:
         print("未找到官方 Claude Code CLI，请先在环境中安装后重试。", file=sys.stderr)
     except _runtime["RuntimePathConflict"]:
         print("终端运行路径发生冲突，原数据已保留，请同步环境组件后重试。", file=sys.stderr)
-    except (OSError, ValueError, subprocess.SubprocessError, TypeError):
-        # No raw CLI output, paths, credentials or callback URLs go to logs.
+    except (OSError, ValueError, subprocess.SubprocessError, TypeError) as error:
+        # Record only the exception class and OS error name. The raw exception
+        # can contain user paths, credentials, CLI arguments or callback URLs.
+        kind = type(error).__name__
+        os_error = errno.errorcode.get(getattr(error, "errno", None))
+        print("account helper:", kind if os_error is None else f"{kind} {os_error}", file=sys.stderr)
         print("准备终端或启动官方 Claude CLI 失败，请检查目录权限并同步环境组件后重试；现有登录信息已保留。", file=sys.stderr)
     return 1
 

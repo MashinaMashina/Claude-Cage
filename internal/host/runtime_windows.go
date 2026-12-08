@@ -32,12 +32,22 @@ func ConfigureWindowsRuntime() error {
 		os.Unsetenv(name)
 	}
 	version := windows.RtlGetVersion()
-	if runtime.GOARCH != "amd64" || version.MajorVersion < 10 || version.BuildNumber < 19045 {
-		return fmt.Errorf("Cage 需要 64 位 Windows 10 22H2（19045）或 Windows 11")
+	var minimumBuild uint32
+	var expectedMachine uint16
+	switch runtime.GOARCH {
+	case "amd64":
+		minimumBuild, expectedMachine = 19045, 0x8664
+	case "arm64":
+		minimumBuild, expectedMachine = 26100, 0xAA64
+	default:
+		return fmt.Errorf("Cage 需要原生 x64 或 ARM64 Windows")
+	}
+	if version.MajorVersion < 10 || version.BuildNumber < minimumBuild {
+		return fmt.Errorf("Cage Windows %s 版本需要 Windows 内部版本 %d 或更高版本", runtime.GOARCH, minimumBuild)
 	}
 	var processMachine, nativeMachine uint16
-	if err := windows.IsWow64Process2(windows.CurrentProcess(), &processMachine, &nativeMachine); err != nil || nativeMachine != 0x8664 {
-		return fmt.Errorf("Cage Windows 版本需要 Intel 或 AMD 的 x64 处理器，暂不支持 Windows on ARM")
+	if err := windows.IsWow64Process2(windows.CurrentProcess(), &processMachine, &nativeMachine); err != nil || nativeMachine != expectedMachine {
+		return fmt.Errorf("Cage Windows %s 版本需要相同架构的原生 Windows", runtime.GOARCH)
 	}
 	if err := os.Setenv("PATHEXT", normalizePathExt(os.Getenv("PATHEXT"))); err != nil {
 		return err
@@ -48,7 +58,7 @@ func ConfigureWindowsRuntime() error {
 	}
 	base := filepath.Join(filepath.Dir(exe), "runtime")
 	paths := []string{}
-	for _, item := range []struct{ dir, exe string }{{"qemu", "qemu-system-x86_64.exe"}, {"openssh", "ssh.exe"}} {
+	for _, item := range []struct{ dir, exe string }{{"qemu", WindowsQEMUExecutable()}, {"openssh", "ssh.exe"}} {
 		dir := filepath.Join(base, item.dir)
 		if st, err := os.Stat(filepath.Join(dir, item.exe)); err == nil && st.Mode().IsRegular() {
 			paths = append(paths, dir)
@@ -66,6 +76,14 @@ func ConfigureWindowsRuntime() error {
 		return os.Setenv("PATH", strings.Join(paths, string(os.PathListSeparator)))
 	}
 	return nil
+}
+
+// WindowsQEMUExecutable is the bundled system emulator for the native host.
+func WindowsQEMUExecutable() string {
+	if runtime.GOARCH == "arm64" {
+		return "qemu-system-aarch64.exe"
+	}
+	return "qemu-system-x86_64.exe"
 }
 
 // These queries do not require elevation and perform no changes.

@@ -187,7 +187,7 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 				endpoint = "/api/status"
 			}
 			response, err := workbench.AgentRequest(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, "GET", endpoint, nil, "", "")
-			return finish(map[string]any{"scope": *scope, "snapshot": response.Data, "note": "Read-only snapshot of the explicit target. No repairs were applied."}, err)
+			return finish(map[string]any{"scope": *scope, "snapshot": response.Data, "note": "Read-only snapshot of the explicit target. No repairs were applied.", "host_virtualization": targetVirtualizationNote(*scope)}, err)
 		}
 		return finish(agentDoctor(ctx, path, clientOnly), nil)
 	case "diagnostics":
@@ -431,6 +431,60 @@ func directCommand(name string) bool {
 	return false
 }
 
+// inspectHost is the same read-only probe as cage agent host.inspect. Tests
+// replace it to cover every host outcome on one platform.
+var inspectHost = guestos.Inspect
+
+const clientVirtualizationNote = "轻量客户端连接远程主机，本机不运行虚拟机，无需本机虚拟化。远程主机的虚拟化由该主机检查：在远程主机上运行 cage agent doctor 或 cage agent host.inspect。"
+
+// hostVirtualizationCheck reports whether this machine can run the local
+// Debian environment, before one is installed. It reuses host.inspect's
+// preflight, so it never enables features, edits boot settings or starts a
+// VM. Backends that do not run a local VM say so rather than reporting a
+// host failure, and a probe that could not observe the host stays unknown.
+func hostVirtualizationCheck(ctx context.Context, profile string, clientOnly bool) map[string]any {
+	check := func(code, status, next, message string) map[string]any {
+		return map[string]any{"code": code, "status": status, "next_action": next, "message": message, "platform": runtime.GOOS + "/" + runtime.GOARCH}
+	}
+	switch {
+	case clientOnly:
+		return check("host_virtualization_not_applicable", "not_applicable", "", clientVirtualizationNote)
+	case containerenv.Configured(profile):
+		return check("host_virtualization_not_applicable", "not_applicable", "",
+			"此配置使用容器运行时，不启动本机虚拟机，不检查本机硬件虚拟化。")
+	}
+	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	r := inspectHost(probe)
+	switch {
+	case r.WorkbenchSupport == "unsupported-host":
+		return check("host_virtualization_unsupported", "blocked", "use_remote_host", r.Detail+" 本机无法运行 Debian 环境，可改为连接远程主机。")
+	case r.HostCheckPassed:
+		return check("host_virtualization_ready", "ok", "", r.Detail)
+	case r.Undetermined:
+		return check("host_virtualization_unknown", "unknown", "host.inspect",
+			r.Detail+" 当前上下文无法确认本机虚拟化，这不是主机不支持的结论；请在宿主普通终端运行 cage agent host.inspect 复核。")
+	default:
+		detail := r.Detail
+		if detail == "" {
+			detail = "本机虚拟化检查未通过。"
+		}
+		return check("host_virtualization_unavailable", "blocked", "fix_host_virtualization",
+			detail+"\nCage 不会修改系统功能或启动设置；按上述说明由用户或管理员处理并重启后，重新运行 cage agent doctor。")
+	}
+}
+
+// targetVirtualizationNote: a doctor aimed at another listener reads that
+// target's snapshot; this machine's probe would not describe its host.
+func targetVirtualizationNote(scope string) map[string]any {
+	if scope == "client" {
+		return map[string]any{"code": "host_virtualization_not_applicable", "status": "not_applicable", "next_action": "",
+			"message": clientVirtualizationNote}
+	}
+	return map[string]any{"code": "host_virtualization_not_checked", "status": "unknown", "next_action": "host.inspect",
+		"message": "doctor --scope " + scope + " 只读取所选目标的快照，本机虚拟化探测不能代表该目标所在主机。目标在本机时运行 cage agent host.inspect；远程主机请在该主机上运行 cage agent doctor。"}
+}
+
 func agentDoctor(ctx context.Context, path string, clientOnly bool) map[string]any {
 	result := map[string]any{"note": "Read-only snapshot. No repairs were applied; missing services were not started."}
 	checks := []map[string]any{}
@@ -457,6 +511,7 @@ func agentDoctor(ctx context.Context, path string, clientOnly bool) map[string]a
 			add("lima_socket_path", "ok", "")
 		}
 	}
+	checks = append(checks, hostVirtualizationCheck(ctx, profile, clientOnly))
 	for _, name := range []string{"account.json", "proxy/sources.json"} {
 		if err := host.CheckPrivateFile(filepath.Join(profile, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
 			add("private_file_permissions", "blocked", "repair_profile_permissions")

@@ -65,3 +65,13 @@ test("terminalZoomAction handles shifted Windows Ctrl+Shift+-/_/+ and 0/) reset"
   assert.equal(terminalZoomAction({ key: "0", code: "Digit0" }), "reset");
   assert.equal(terminalZoomAction({ key: "f", code: "KeyF" }), null);
 });
+
+test("non-Latin shortcuts preserve terminal ownership and respect the active layout", () => {
+  const terminal = {isMac:false, inTerminal:true, hasCurrentTab:true};
+  assert.equal(resolveWorkbenchShortcut(ctrl("ц", {code:"KeyW"}), terminal), null);
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("Ц", {code:"KeyW", shiftKey:true}), terminal), {type:"close-tab"});
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("б", {code:"Comma"}), terminal), {type:"open-settings"});
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("е", {code:"KeyT"}), {isMac:false}), {type:"new-page"});
+  assert.equal(resolveWorkbenchShortcut(ctrl("Dead", {code:"KeyT"}), {isMac:false}), null);
+  assert.equal(resolveWorkbenchShortcut(ctrl("е", {code:"KeyT", isComposing:true}), {isMac:false}), null);
+});

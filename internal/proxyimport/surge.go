@@ -309,9 +309,6 @@ func surgeNode(name string, positional []string, params map[string]string) (node
 				opts["short-id"] = id
 			}
 			node["reality-opts"] = opts
-			// Surge has no fingerprint option and its REALITY client sends a
-			// Chrome ClientHello; the core's default Go ClientHello fails here.
-			node["client-fingerprint"] = "chrome"
 			surgeTLS(node, params, "servername")
 		} else if surgeBool(params["tls"]) {
 			node["tls"] = true

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -310,6 +311,27 @@ func TestGateControlAuthenticationAndConfigInvalidation(t *testing.T) {
 	bad.record.Token = strings.Repeat("0", 64)
 	if _, err = bad.Status(context.Background()); err == nil {
 		t.Fatal("unauthenticated control accepted")
+	}
+	fixtureGrant(t, g)
+	// Late control writes must not affect the newer checking session, even
+	// if the same configuration is still applied.
+	old := g.Status()
+	if err := g.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	check := g.Status()
+	if _, err = client.CloseObserved(t.Context(), old, "old sample"); !errors.Is(err, ErrObservationSuperseded) {
+		t.Fatal(err)
+	}
+	next, err := client.SetObservedFault(t.Context(), check, true)
+	if err != nil || !next.Fault {
+		t.Fatalf("failed to start current drill: %v", err)
+	}
+	if _, err = client.SetObservedFault(t.Context(), check, false); !errors.Is(err, ErrObservationSuperseded) || !g.Status().Fault {
+		t.Fatal("stale check changed current drill", err)
+	}
+	if _, err = client.CloseObserved(t.Context(), next, "done"); err != nil {
+		t.Fatal(err)
 	}
 	fixtureGrant(t, g)
 	longReason := strings.Repeat("故", 32<<10)

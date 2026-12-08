@@ -1,6 +1,7 @@
 import { getKeycode, getKeysym } from "../.generated/novnc/core/input/util.js";
 import { api, writeClipboard, nativeAvailable, native } from "./api";
 import { translate } from "./message-catalog.mjs";
+import { shortcutKey } from "./platform.mjs";
 import { caretPollDelay, caretPollFast, caretFreshFor } from "./caret-poll.mjs";
 import {
   readClipboardContent,
@@ -47,6 +48,7 @@ export function installRemoteInput(
     nativeOwned = false,
     nativeFailed = false,
     focusHandoff = null,
+    pendingAlt = null,
     lateSymbolComposition = false,
     pendingText = "",
     pendingTimer,
@@ -447,9 +449,12 @@ export function installRemoteInput(
       const key = new KeyboardEvent(value.kind, { ...value, bubbles: true, cancelable: true });
       key.cageNativeTextKey = value.textKey;
       key.cageNativeInput = true;
+      key.cageInterrupted = value.interrupted === true;
       target.dispatchEvent(key);
     }
   });
+  // Alt+click and Alt+drag need the modifier in the guest before the button.
+  on(container, "pointerdown", () => sendPendingAlt(), true);
   on(container, "pointerup", () => {
     acted();
     setTimeout(() => void syncCaret(), 50);
@@ -620,7 +625,18 @@ export function installRemoteInput(
     }
     if (copyRequested) await receiveCopy({ id: getTargetId(), text: lastText, context: copyContext });
   });
+  // Electron opens its menu bar after a lone Alt press and release. Alt+Tab
+  // would produce exactly that once blur releases held keys, so outside Mac
+  // mode Alt waits for the next key, click or its own release.
+  const sendPendingAlt = () => {
+    if (!pendingAlt) return;
+    const [sym, code] = pendingAlt;
+    pendingAlt = null;
+    transport.sendKey(sym, code, true);
+    remote.set(code, sym);
+  };
   const release = () => {
+    pendingAlt = null;
     flushText();
     cancelCopy();
     cancelSymbols();
@@ -630,7 +646,7 @@ export function installRemoteInput(
     handled.clear();
   };
   on(window, "cage-input-interrupted", () => { focusHandoff = null; });
-  on(window, "cage-window-deactivated", () => { focusHandoff = null; });
+  on(window, "cage-window-deactivated", () => { focusHandoff = null; pendingAlt = null; });
   on(window, "blur", () => {
     // Moving between the native editor and WebView2 also raises DOM blur.
     if (!window.chrome?.webview) focusHandoff = null;
@@ -647,6 +663,15 @@ export function installRemoteInput(
       acted();
       if ((event.isTrusted || event.cageNativeInput) && (!copyContext || ["Enter", " ", "Tab"].includes(event.key) ||
           event.ctrlKey || event.metaKey || event.altKey)) prepareCopy();
+      if (event.key === "Alt" && mode() !== "mac") {
+        const code = getKeycode(event);
+        physical.add(code);
+        if (!remote.has(code)) pendingAlt = [getKeysym(event), code];
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      sendPendingAlt();
       if (
         composing ||
         event.isComposing ||
@@ -664,9 +689,7 @@ export function installRemoteInput(
           event.metaKey &&
           /^Key[A-Z]$/.test(code) &&
           !/^[a-z]$/i.test(event.key),
-        key = malformedCommandLetter
-          ? code[3].toLowerCase()
-          : event.key.toLowerCase();
+        key = malformedCommandLetter ? code[3].toLowerCase() : shortcutKey(event, code);
       if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) physical.add(code);
       if (event.key === "Shift") {
         const sym = getKeysym(event);
@@ -711,7 +734,7 @@ export function installRemoteInput(
         event.stopImmediatePropagation();
         handled.add(code);
         if (key === "v") {
-          if (nativeAvailable()) {
+          if (nativeAvailable() || event.key.toLowerCase() !== "v") {
             event.preventDefault();
             void readAndPaste(event.shiftKey);
           } else {
@@ -796,6 +819,17 @@ export function installRemoteInput(
       // noVNC ignores releases for keys it never sent. Let keyup through so a
       // modifier pressed before composition can still be released normally.
       physical.delete(code);
+      if (pendingAlt?.[1] === code) {
+        const [sym] = pendingAlt;
+        pendingAlt = null;
+        if (focused() && !event.cageInterrupted) {
+          transport.sendKey(sym, code, true);
+          transport.sendKey(sym, code, false);
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (remote.has(code)) {
         transport.sendKey(remote.get(code), code, false);
         remote.delete(code);

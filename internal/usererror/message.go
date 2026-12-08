@@ -119,11 +119,11 @@ func Reason(err error) string {
 		return "磁盘剩余空间不足"
 	case errors.Is(err, syscall.EROFS):
 		return "目标磁盘为只读，无法写入"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case isErrno(err, refusedErrnos):
 		return "目标服务拒绝了连接"
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case ConnectionReset(err), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "连接在返回完整结果前中断"
-	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+	case isErrno(err, unreachableErrnos):
 		return "当前网络无法到达目标服务"
 	}
 	var exit *exec.ExitError
@@ -131,4 +131,17 @@ func Reason(err error) string {
 		return fmt.Sprintf("程序提前结束（退出码 %d），未返回可识别的原因", exit.ExitCode())
 	}
 	return ""
+}
+
+// ConnectionReset reports that the peer reset or aborted the connection, by
+// the code each platform's sockets use for it.
+func ConnectionReset(err error) bool { return isErrno(err, resetErrnos) }
+
+func isErrno(err error, codes []syscall.Errno) bool {
+	for _, code := range codes {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
 }

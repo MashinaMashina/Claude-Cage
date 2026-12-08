@@ -128,11 +128,11 @@ func (e *Egress) CheckDNSEndpoints(ctx context.Context, cfg Config, target strin
 		// The core log is shared with other traffic: it explains endpoints
 		// that all went silent in the handshake, never one that answered or
 		// failed in a way of its own.
-		if failure, logged := coreDialFailure(started); logged {
+		if failure, _ := coreDialFailure(started); failure != nil {
 			// The hop is known for the applied route only; this check may run
 			// on settings that are not applied yet.
 			failure.Hop = ""
-			result.NodeFailure = dialFailureError(failure, nil, "加密 DNS 端点因此都无法连通，与端点本身无关。").Error()
+			result.NodeFailure = dialFailureError(failure, nil, "加密 DNS 端点因此都无法连通，与端点本身无关。", false).Error()
 		}
 	}
 	return result, nil

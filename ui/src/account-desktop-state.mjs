@@ -78,6 +78,46 @@ export function desktopClipboardState({ ready, focused, visible, windowVisible, 
   };
 }
 
+// Guest PulseAudio mixes playback and captures microphone input across the
+// whole environment (default Desktop, numbered account Desktops, account
+// browsers, and plugin desktop apps), so viewing an isolated Desktop pane
+// keeps the workbench speaker and microphone bridges active (#1290).
+export function workbenchAudioEnabled({
+  running,
+  storageRecovery,
+  environmentUpdateRequired,
+  connectionError,
+}) {
+  return Boolean(
+    running && !storageRecovery && !environmentUpdateRequired && !connectionError,
+  );
+}
+
+// The workbench's own clipboard connection gives way to the desktop in front,
+// which opens its own: both share one backend slot, and each connecting
+// would take it from the other again and again.
+export function workbenchYieldsClipboard({ accountDesktopShown, managementPage, page, pluginDesktopRunning }) {
+  if (accountDesktopShown) return true;
+  return managementPage === "plugin-view" && page?.kind === "desktop-app" && Boolean(pluginDesktopRunning?.[page.key]);
+}
+
+export const CLAUDE_DESKTOP_UPDATE_CONFIRM = {
+  title: "更新 Claude Desktop？",
+  body: "请先保存应用内的工作。更新会关闭 Claude Desktop，从官方软件源安装可用版本，再重新打开；登录资料继续保留。",
+  confirm: "更新应用",
+};
+
+export function claudeDesktopUpdateEventAction({ job, dialogOpen, prompting }) {
+  if (prompting || dialogOpen) return "ignore";
+  if (job?.running) {
+    if (job.kind === "claude-desktop-update" || job.kind === "claude-desktop-install") {
+      return "ignore";
+    }
+    return "busy";
+  }
+  return "prompt";
+}
+
 export function desktopMergeNoticeTarget(previousRedirect, catalog) {
   const nextRedirect = catalog?.redirects?.default || "";
   if (!nextRedirect || nextRedirect === previousRedirect) return null;

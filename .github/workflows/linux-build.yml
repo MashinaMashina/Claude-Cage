@@ -33,8 +33,17 @@ jobs:
     steps:
       - name: Install build and test dependencies
         run: |
-          getent hosts archive.ubuntu.com
-          getent hosts security.ubuntu.com
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/80-ci-retries
+          # Use an ordered mirrorlist so APT automatically falls through when
+          # Canonical or Azure Ubuntu mirrors time out on hosted runners.
+          cat <<'EOF' > /etc/apt/cage-ubuntu-mirrors.txt
+          http://mirrors.edge.kernel.org/ubuntu/
+          http://mirrors.mit.edu/ubuntu/
+          http://mirror.math.princeton.edu/pub/ubuntu/
+          http://azure.archive.ubuntu.com/ubuntu/
+          http://archive.ubuntu.com/ubuntu/
+          EOF
+          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/cage-ubuntu-mirrors.txt#g' /etc/apt/sources.list
           apt-get -o APT::Update::Error-Mode=any update
           DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjson-glib-dev dpkg-dev curl ca-certificates git qemu-system-x86 qemu-utils ovmf openssh-client iproute2 dbus-x11 xvfb xauth fonts-noto-cjk zsh sudo tzdata
           # Ubuntu 22.04 predates safe.bareRepository. Build the signed upstream
@@ -100,7 +109,7 @@ jobs:
           # uv's setup step runs as root; its cache and managed Python must not
           # leak into ordinary-user tests, including tests that isolate HOME.
           runuser -u cage -- uv python install 3.11
-          runuser -u cage -- go test ./internal/... ./cmd/...
+          runuser -u cage -- go test ./internal/... ./cmd/... ./packaging/windows
           runuser -u cage -- node scripts/test-proxy-core.mjs _output/linux-deps/mihomo
           runuser -u cage -- go vet ./internal/managedproxy ./internal/workbench ./cmd/cage
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-downloads.test.py
@@ -108,6 +117,7 @@ jobs:
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/display-governor.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/shared-clipboard.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/workbench/cache_maintenance_test.py
+          runuser -u cage -- uv run --no-project --python 3.11 internal/workbench/host_tools_config_test.py
           runuser -u cage -- uv run --no-project --python 3.11 scripts/bench-guest-probe.test.py
           runuser -u cage -- unshare -Urn uv run --offline --no-project --python 3.11 internal/workbench/account_relay_test.py
       - name: Install, render native workbench, reinstall and remove
@@ -162,7 +172,20 @@ jobs:
     steps:
       - name: Install package test tools
         run: |
-          apt-get update
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/80-ci-retries
+          cat <<'EOF' > /etc/apt/cage-ubuntu-mirrors.txt
+          http://mirrors.edge.kernel.org/ubuntu/
+          http://mirrors.mit.edu/ubuntu/
+          http://mirror.math.princeton.edu/pub/ubuntu/
+          http://azure.archive.ubuntu.com/ubuntu/
+          http://archive.ubuntu.com/ubuntu/
+          EOF
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+            if [ -f "$f" ]; then
+              sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/cage-ubuntu-mirrors.txt#g' "$f"
+            fi
+          done
+          apt-get -o APT::Update::Error-Mode=any update
           DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git dbus-x11 xvfb xauth fonts-noto-cjk
       - uses: actions/checkout@v4
         with:

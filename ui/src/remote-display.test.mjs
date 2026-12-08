@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { displayGeometry, displaySizeSync, followDisplaySize, watchPixelRatio } from "./remote-display.mjs";
+import { displayGeometry, displaySizeSync, followDisplaySize, hostDisplayScale, watchPixelRatio } from "./remote-display.mjs";
 
 test("normal size preserves logical pixels; zoom changes workspace, large displays retain aspect ratio", () => {
   assert.deepEqual(displayGeometry({ width: 1000, height: 700 }, { desktop: true }), { width: 2000, height: 1400 });
@@ -37,6 +37,70 @@ test("a guest that follows its viewer renders one pixel per screen pixel", () =>
   assert.deepEqual(displayGeometry({ width: 5000, height: 3000 }, { desktop: true, pixelRatio: 2 }), { width: 8192, height: 4915, scale: 1.640625 });
   // Without a ratio the guest keeps its fixed density and receives none.
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: undefined }), { width: 2000, height: 1400 });
+  // An invalid zoom still keeps the host scale compensation on Linux.
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 2, hostScale: 2, zoom: 0 }), { width: 2000, height: 1400, scale: 4 });
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 2, hostScale: 2, zoom: NaN }), { width: 2000, height: 1400, scale: 4 });
+});
+
+test("fractional CSS panes on 2x displays snap to even framebuffers within exact 1:1 pixel scale", async () => {
+  const previousWindow = globalThis.window;
+  if (previousWindow === undefined) globalThis.window = { console, devicePixelRatio: 2 };
+  let cagePixelScale;
+  try {
+    ({ cagePixelScale } = await import("../vendor/novnc/core/cage-display.js"));
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+  }
+  for (const [cssW, cssH] of [[1000.1, 700.2], [1000.5, 700.5], [1000.9, 700.9], [843.75, 612.6]]) {
+    const geom = displayGeometry({ width: cssW, height: cssH }, { desktop: true, pixelRatio: 2 });
+    assert.equal(geom.width % 2, 0, `width ${geom.width} for CSS ${cssW} should be even`);
+    assert.equal(geom.height % 2, 0, `height ${geom.height} for CSS ${cssH} should be even`);
+    assert.equal(geom.scale, 2);
+    assert.equal(
+      cagePixelScale(geom.width, geom.height, cssW, cssH, 2),
+      0.5,
+      `even framebuffer ${geom.width}x${geom.height} must stay within 1:1 exact fit for ${cssW}x${cssH}`,
+    );
+  }
+  // Fixed-density 2x sessions also avoid odd framebuffer widths on fractional containers.
+  assert.deepEqual(
+    displayGeometry({ width: 1000.5, height: 700.5 }, { desktop: true }),
+    { width: 2000, height: 1400 },
+  );
+  // Size-capped 2x displays (both the 8192px edge cap and the 12M automatic pixel budget)
+  // keep exact floored dimensions without even-snapping.
+  assert.deepEqual(
+    displayGeometry({ width: 5000, height: 3000 }, { desktop: true, pixelRatio: 2 }),
+    { width: 8192, height: 4915, scale: 1.640625 },
+  );
+  assert.deepEqual(
+    displayGeometry({ width: 2500, height: 1500 }, { desktop: true, zoom: "auto" }),
+    { width: 4472, height: 2683 },
+  );
+  // 1.5x displays (native 1.5x or 1.5x reduced-clarity cap) preserve odd dimensions untouched.
+  assert.deepEqual(
+    displayGeometry({ width: 1001, height: 701 }, { desktop: true, pixelRatio: 1.5 }),
+    { width: 1501, height: 1051, scale: 1.5 },
+  );
+  assert.deepEqual(
+    displayGeometry({ width: 1001, height: 701 }, { desktop: true, pixelRatio: 2, density: 1.5 }),
+    { width: 1501, height: 1051, scale: 1.5 },
+  );
+  assert.deepEqual(
+    displayGeometry({ width: 1000.5, height: 700.5 }, { desktop: true, pixelRatio: 1.5 }),
+    { width: 1500, height: 1050, scale: 1.5 },
+  );
+});
+
+test("fractional screen pixels and X11 font scaling remain independent", () => {
+  const pane = { width: 843.75, height: 512.5 };
+  for (const [pixelRatio, width, height, scale] of [
+    [1.25, 1054, 640, 1.875],
+    [1.5, 1265, 768, 2.25],
+    [1.75, 1476, 896, 2.625],
+  ]) {
+    assert.deepEqual(displayGeometry(pane, { pixelRatio, hostScale: 1.5 }), { width, height, scale });
+  }
 });
 
 test("pixel ratio changes are reported until watching stops", () => {
@@ -271,5 +335,65 @@ test("a guest that kept another size is asked again, at most every three seconds
     fixture.click();
     await pause(50);
     assert.equal(requests, 3);
+  } finally { sizing.dispose(); }
+});
+
+test("Linux X11 host DPI scale updates guest density while keeping a 1:1 physical framebuffer", async () => {
+  assert.equal(hostDisplayScale({}), 1);
+  assert.equal(hostDisplayScale({ cageHostDisplayScale: 0.5 }), 1);
+  assert.equal(hostDisplayScale({ cageHostDisplayScale: 1.5 }), 1.5);
+  assert.equal(hostDisplayScale({ cageHostDisplayScale: 8 }), 4);
+
+  const fixture = displayFixture({ ratio: 1 });
+  const scaleListeners = new Set();
+  fixture.view.cageHostDisplayScale = 1.5;
+  fixture.view.addEventListener = (type, fn) => { if (type === "cage-display-scale") scaleListeners.add(fn); };
+  fixture.view.removeEventListener = (type, fn) => { if (type === "cage-display-scale") scaleListeners.delete(fn); };
+  const requests = [];
+  const sizing = followDisplaySize({
+    ...fixture, desktop: true, density: 2, follow: true,
+    resize: async (size) => { requests.push(size); return { ok: true, scale: size.scale }; },
+  });
+  try {
+    await pause(200);
+    assert.deepEqual(requests, [{ width: 1000, height: 700, scale: 1.5 }]);
+    fixture.view.cageHostDisplayScale = 1.25;
+    for (const fn of scaleListeners) fn();
+    await pause(200);
+    assert.deepEqual(requests.at(-1), { width: 1000, height: 700, scale: 1.25 });
+  } finally { sizing.dispose(); }
+  assert.equal(scaleListeners.size, 0);
+
+  // Legacy fixed-density guests ignore hostDisplayScale and keep their CSS size.
+  const fixedFixture = displayFixture({ ratio: 1 });
+  fixedFixture.view.cageHostDisplayScale = 1.5;
+  const fixedRequests = [];
+  const fixedSizing = followDisplaySize({
+    ...fixedFixture, desktop: true, density: 1, follow: false,
+    resize: async (size) => { fixedRequests.push(size); return { ok: true }; },
+  });
+  try {
+    await pause(200);
+    assert.deepEqual(fixedRequests, [{ width: 1000, height: 700 }]);
+  } finally { fixedSizing.dispose(); }
+});
+
+test("Linux fractional DPI follows short and narrow browser panes without enlarging the framebuffer", async () => {
+  const fixture = displayFixture({ ratio: 1 });
+  fixture.view.cageHostDisplayScale = 1.5;
+  let pane = {width: 800, height: 300};
+  fixture.container.getBoundingClientRect = () => pane;
+  const requests = [];
+  const sizing = followDisplaySize({
+    ...fixture, follow: true,
+    resize: async size => { requests.push(size); return {scale: size.scale}; },
+  });
+  try {
+    await pause(200);
+    assert.deepEqual(requests.at(-1), {width: 800, height: 300, scale: 1.25});
+    pane = {width: 171, height: 800};
+    sizing.update();
+    await pause(200);
+    assert.deepEqual(requests.at(-1), {width: 171, height: 800, scale: 1.0625});
   } finally { sizing.dispose(); }
 });

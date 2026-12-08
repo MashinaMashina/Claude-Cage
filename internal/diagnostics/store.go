@@ -62,7 +62,7 @@ func (s *Store) withLock(fn func() error) error {
 		return err
 	}
 	path := filepath.Join(s.dir, ".lock")
-	f, err := privateFile(path, os.O_CREATE|os.O_RDWR)
+	f, err := openLogLock(path)
 	if err != nil {
 		return err
 	}

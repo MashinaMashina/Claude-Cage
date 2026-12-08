@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Download,
   Monitor,
-  PanelLeftOpen,
   RefreshCw,
 } from "lucide-react";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { api, nativeAvailable } from "./api";
+import { localizeBackendMessage } from "./backend-message.mjs";
 import { SafetyMessage } from "./safety-message";
 import { RemoteView } from "./views";
 import { useWindowVisibility } from "./window-visibility";
@@ -24,8 +24,6 @@ export function ClaudeDesktop({
   onStatus,
   onFallback,
   onDetails,
-  onExpand,
-  sidebarCollapsed,
   refreshSignal = 0,
   autoStart = true,
   onRunningChange,
@@ -46,6 +44,7 @@ export function ClaudeDesktop({
   const statusRevision = useRef(0);
   const lastRunning = useRef(null);
   const ownJob = status.job?.kind?.startsWith("claude-desktop-");
+  const updating = Boolean(status.job?.running && status.job?.kind === "claude-desktop-update");
   const busy = submitting || Boolean(status.job?.running) || Boolean(jobID);
   const pollBlocked = isVMLifecycleJobRunning(status.job) || Boolean(status.job?.running && ownJob);
   const refresh = async (valid = () => true) => {
@@ -120,23 +119,11 @@ export function ClaudeDesktop({
       setError(status.job.error);
       return;
     }
-    if (["claude-desktop-install", "claude-desktop-update"].includes(status.job.kind)) run("start");
+    if (status.job.kind === "claude-desktop-install") run("start");
     else refresh();
   }, [status.job]);
   return (
     <section className="claude-desktop-view" aria-label="Claude Desktop">
-      {sidebarCollapsed && (
-        <div className="desktop-sidebar-reveal">
-          <button
-            className="icon-button"
-            aria-label={tr("展开侧栏")}
-            title={tr("展开侧栏")}
-            onClick={onExpand}
-          >
-            <PanelLeftOpen size={15} />
-          </button>
-        </div>
-      )}
       {!nativeAvailable() && <BrowserUploads requests={defaultUploads} onStatus={onStatus} />}
       {directoryRequest && <ProjectDialog
         key={directoryRequest.id}
@@ -165,7 +152,7 @@ export function ClaudeDesktop({
       {busy && ownJob && (
         <div className="desktop-progress" role="status">
           <RefreshCw size={16} className="spin" />
-          {status.job.message}
+          {localizeBackendMessage(status.job.message, tr)}
           <button className="text-button" onClick={onDetails}>
             {tr("查看进度")}
           </button>
@@ -176,7 +163,7 @@ export function ClaudeDesktop({
           <RemoteView
             ref={remoteRef}
             desktop
-            visible={visible}
+            visible={visible && !updating}
             keyboard={status.keyboard}
             onStatus={onStatus}
             onFallback={onFallback}

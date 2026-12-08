@@ -66,6 +66,7 @@ func TestMonitorGuestSettingsRetriesOnlyALostSSHConnection(t *testing.T) {
 	cfg := cage.DefaultConfig()
 	cfg.Timezone = "Asia/Shanghai"
 	matching := guestObservation{TZ: cfg.Timezone, SystemTimezone: cfg.Timezone, Lang: cfg.Locale, LCAll: cfg.Locale, LocaleValid: true,
+		LocaleExpected: cfg.Locale, LocaleGenerated: boolp(true), LocaleLoadable: boolp(true),
 		LocaltimeTarget: "/usr/share/zoneinfo/" + cfg.Timezone, UTCOffsetExpected: intp(28800), UTCOffsetActual: intp(28800), UTCOffsetSystem: intp(28800)}
 	good, _ := json.Marshal(matching)
 	matching.TZ = "Etc/UTC"

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,11 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
+
+// errCoreFromOtherInstall refuses to stop a core that is still running from
+// another install directory. A record whose process has exited is stale
+// whichever directory wrote it, and is discarded instead (#1439).
+var errCoreFromOtherInstall = errors.New("Cage 代理进程不属于当前安装目录")
 
 // Preserve causes for errors.Is/As without exposing private socket paths,
 // request URLs, credentials or response contents in displayed/logged errors.
@@ -62,6 +68,19 @@ func CorePath() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
+	}
+	return corePathFor(exe)
+}
+
+// corePathFor resolves symlinks first (macOS os.Executable keeps an install-cli
+// alias), so only the real Cage executable's directory is searched.
+func corePathFor(exe string) (string, error) {
+	if runtime.GOOS != "windows" {
+		resolved, err := filepath.EvalSymlinks(exe)
+		if err != nil {
+			return "", &coreError{stage: "解析 cage 可执行文件", err: err}
+		}
+		exe = resolved
 	}
 	name := "mihomo"
 	if runtime.GOOS == "windows" {
@@ -127,11 +146,40 @@ func API(ctx context.Context, profile, method, path string, body any, reply any)
 }
 
 func apiOnSocket(ctx context.Context, socketPath, method, path string, body any, reply any) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return requestOnSocket(ctx, socketPath, method, path, body, reply)
+}
+
+// ProbeDelay measures one node against one target using the interactive speed-test budget.
+func ProbeDelay(ctx context.Context, profile, route, target string) (int, error) {
+	return probeDelay(ctx, profile, route, target, 5*time.Second)
+}
+
+// WarmSelectedRoute gives the applied chain time for its first connection
+// after a network change. A controller probe supplies no guest exit evidence.
+func WarmSelectedRoute(ctx context.Context, profile, target string) error {
+	_, err := probeDelay(ctx, profile, Group, target, 20*time.Second)
+	return err
+}
+
+func probeDelay(ctx context.Context, profile, route, target string, budget time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, budget+5*time.Second)
+	defer cancel()
+	path := fmt.Sprintf("/proxies/%s/delay?timeout=%d&url=%s", url.PathEscape(route), budget.Milliseconds(), url.QueryEscape(target))
+	var result struct {
+		Delay int `json:"delay"`
+	}
+	err := requestOnSocket(ctx, Socket(profile), http.MethodGet, path, nil, &result)
+	return result.Delay, err
+}
+
+func requestOnSocket(ctx context.Context, socketPath, method, path string, body any, reply any) error {
 	tr := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socketPath)
 	}}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	var data []byte
 	var err error
 	if body != nil {

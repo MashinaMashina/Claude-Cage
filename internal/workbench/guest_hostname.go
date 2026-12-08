@@ -333,7 +333,7 @@ func (s *Server) readGuestHostname(ctx context.Context) (string, error) {
 func (s *Server) verifyGuestHostname(ctx context.Context, want string, verifyStatic bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	command := "systemctl is-active --quiet cage-browser.service && hostname"
+	command := "systemctl is-active --quiet browser-session.service && hostname"
 	wantOutput := want
 	if verifyStatic {
 		command += " && cat /etc/hostname"
@@ -350,9 +350,9 @@ func (s *Server) stopChromiumForHostname(ctx context.Context, profile *guestprof
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	stop := fmt.Sprintf(`set -eu
-systemctl stop cage-browser.service
-test "$(systemctl show --property=Result --value cage-browser.service)" = success
-test "$(systemctl show --property=ActiveState --value cage-browser.service)" = inactive
+systemctl stop browser-session.service
+test "$(systemctl show --property=Result --value browser-session.service)" = success
+test "$(systemctl show --property=ActiveState --value browser-session.service)" = inactive
 if pgrep -u %s -x 'chromium|chrome|chromium-browse' >/dev/null; then
 	exit 1
 else
@@ -371,7 +371,7 @@ test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quot
 func (s *Server) startChromiumAfterHostname(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := s.guest(ctx, "sudo -n systemctl start cage-browser.service"); err != nil {
+	if _, err := s.guest(ctx, "sudo -n systemctl start browser-session.service"); err != nil {
 		return fmt.Errorf("重新启动 Chromium 失败: %w", err)
 	}
 	return nil

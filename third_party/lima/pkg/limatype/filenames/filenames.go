@@ -61,6 +61,7 @@ const (
 	VirtioPort              = "io.lima-vm.guest_agent.0"
 	VirtioWin               = "virtio-win"
 	HostAgentPID            = "ha.pid"
+	HostAgentStartingPID    = "ha.starting.pid"
 	HostAgentSock           = "ha.sock"
 	HostAgentStdoutLog      = "ha.stdout.log"
 	HostAgentStderrLog      = "ha.stderr.log"

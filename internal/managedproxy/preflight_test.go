@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,11 +15,89 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 )
+
+func reserveTestMixedPort(t *testing.T) (int, func()) {
+	t.Helper()
+	port, release, err := reserveMixedPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return port, release
+}
+
+// Windows can exclude whole ranges for just one transport. Model a TCP :0
+// allocator that picks a UDP-unavailable port and rejects a TCP-only range
+// around the first explicit candidate. The winning pair uses real sockets.
+func TestReserveMixedPortOutsideSingleProtocolRanges(t *testing.T) {
+	var firstAddr string
+	var tcpRangeCenter int
+	listenTCP := func(network, address string) (net.Listener, error) {
+		if address == "127.0.0.1:0" {
+			tcp, err := net.Listen(network, address)
+			if err != nil {
+				return nil, err
+			}
+			firstAddr = tcp.Addr().String()
+			if udp, err := net.ListenPacket("udp4", firstAddr); err == nil {
+				t.Cleanup(func() { _ = udp.Close() })
+			}
+			return tcp, nil
+		}
+		port := int(netip.MustParseAddrPort(address).Port())
+		if tcpRangeCenter == 0 {
+			tcpRangeCenter = port
+		}
+		if port >= tcpRangeCenter-128 && port <= tcpRangeCenter+128 {
+			return nil, syscall.EADDRINUSE
+		}
+		return net.Listen(network, address)
+	}
+	port, release, err := reserveMixedPortWithTCP(listenTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if firstAddr == "" {
+		t.Fatal("did not try the OS-assigned port first")
+	}
+	if port < 49152 || port > 65535 {
+		t.Fatalf("fallback selected port %d outside the dynamic range", port)
+	}
+	// A failed UDP bind must give its TCP socket back. The winning pair
+	// stays occupied until the caller hands it off to Mihomo.
+	first, err := net.Listen("tcp4", firstAddr)
+	if err != nil {
+		t.Fatalf("partial reservation still owns %s: %v", firstAddr, err)
+	}
+	defer first.Close()
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if tcp, err := net.Listen("tcp4", addr); err == nil {
+		_ = tcp.Close()
+		t.Fatal("TCP port was not reserved")
+	}
+	if udp, err := net.ListenPacket("udp4", addr); err == nil {
+		_ = udp.Close()
+		t.Fatal("UDP port was not reserved")
+	}
+	release()
+	tcp, err := net.Listen("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+}
 
 // TestHelperPreflightCore acts as a cross-platform stand-in for mihomo during
 // StartPreflight unit tests when CAGE_TEST_PREFLIGHT_CORE=1.
@@ -149,6 +228,7 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	t.Cleanup(func() {
 		preflightPhysicalInterface, preflightCorePath = oldIface, oldCore
 	})
+	mockHostNetwork(t, nil, func(netip.Addr) (netip.Addr, bool) { return netip.Addr{}, false })
 	preflightPhysicalInterface = func(context.Context) (string, error) { return "en0", nil }
 	preflightCorePath = func() (string, error) { return wrapper, nil }
 

@@ -221,7 +221,7 @@ else
   SCH="$SB/schemas"; mkdir -p "$SCH/ext/a" "$SCH/ext/b" "$SCH/web"
   web() { printf '%s' "$1" | tr -c 'a-zA-Z0-9' _; }
   echo '{"contributes":{"jsonValidation":[{"fileMatch":"a.json","url":"https://h.test/s/a"},{"fileMatch":"x","url":"vscode://schemas/x"}]}}' > "$SCH/ext/a/package.json"
-  echo '{"contributes":{"jsonValidation":[{"fileMatch":"b.json","url":"https://json.schemastore.org/b"},{"fileMatch":"g","url":"https://h.test/gone"}]}}' > "$SCH/ext/b/package.json"
+  echo '{"contributes":{"jsonValidation":[{"fileMatch":"b.json","url":"https://json.schemastore.org/b"},{"fileMatch":"g","url":"https://h.test/gone"},{"fileMatch":"*.schema.json","url":"http://json-schema.org/draft-07/schema#"}]}}' > "$SCH/ext/b/package.json"
   # a: an absolute ref, a relative one with ./ and a fragment, a local one,
   # and one to the editor's own schemas.
   echo '{"$ref":"#/definitions/x","definitions":{"x":{"$ref":"https://h.test/abs.json"},"y":{"$ref":"./rel.json#/z"},"z":{"$ref":"vscode://schemas/settings"},"w":{"properties":{"$ref":{"type":"string"}}}}}' > "$SCH/web/$(web https://h.test/s/a)"
@@ -231,6 +231,8 @@ else
   echo '{"$ref":"../top.json"}' > "$SCH/web/$(web https://h.test/s/rel.json)"
   echo '{"type":"string"}' > "$SCH/web/$(web https://h.test/top.json)"
   echo '{"type":"number"}' > "$SCH/web/$(web https://www.schemastore.org/b)"
+  # Only the HTTPS address of the draft-07 meta-schema is reachable.
+  echo '{"$id":"http://json-schema.org/draft-07/schema#","type":["object","boolean"]}' > "$SCH/web/$(web https://json-schema.org/draft-07/schema)"
   # c: listed at one URL, its $id another, which its relative references
   # follow, as the editor's do. d: references up two folders.
   mkdir -p "$SCH/ext/c"
@@ -260,12 +262,15 @@ else
             code_server_schemas "$SCH/ext" "$SCH/machine/settings.json"; echo "rc=$?" ) 2>&1)"
   check "every schema named, and every one they refer to, by the URL the editor asks" \
     "$(jq -r '."json.schemas"[].url' "$SCH/machine/settings.json" 2>/dev/null | sort | tr '\n' ' ')" \
-    "https://h.test/abs.json https://h.test/s/a https://h.test/s/a/b/d.json https://h.test/s/c.json https://h.test/s/rel.json https://h.test/top.json https://h.test/true.json https://json.schemastore.org/b https://json.schemastore.org/eslintrc.json https://www.schemastore.org/package "
+    "http://json-schema.org/draft-07/schema https://h.test/abs.json https://h.test/s/a https://h.test/s/a/b/d.json https://h.test/s/c.json https://h.test/s/rel.json https://h.test/top.json https://h.test/true.json https://json.schemastore.org/b https://json.schemastore.org/eslintrc.json https://www.schemastore.org/package "
   check "a level of references fetched in one call" "$(wc -l < "$SCH/calls" | tr -d ' ')" "3"
   check "each with its content" \
     "$(jq -r '."json.schemas"[] | select(.url == "https://h.test/top.json") | .schema.type' "$SCH/machine/settings.json" 2>/dev/null)" "string"
   check "json.schemastore.org fetched from www.schemastore.org, where it redirects" \
     "$(grep -c 'json.schemastore.org' "$SCH/fetched"; grep -c '^https://www.schemastore.org/b$' "$SCH/fetched")" "$(printf '0\n1')"
+  check "the draft-07 meta-schema fetched over HTTPS, kept under its HTTP identifier" \
+    "$(grep -c '^http://' "$SCH/fetched"; jq -r '."json.schemas"[] | select(.url == "http://json-schema.org/draft-07/schema") | .schema.type | join(",")' "$SCH/machine/settings.json" 2>/dev/null)" \
+    "$(printf '0\nobject,boolean')"
   check "the editor's own schemas are left alone" "$(grep -c vscode "$SCH/fetched")" "0"
   case "$out" in
     *"could not download the JSON schema https://h.test/gone"*"rc=0") pass "a failed download is a warning, not a failure" ;;

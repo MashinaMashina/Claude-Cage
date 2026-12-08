@@ -22,6 +22,10 @@ var ErrNameTooLong = errors.New("VM name too long")
 // another path than the one given.
 var ErrUnmountable = errors.New("a share the backend cannot take as written")
 
+// DirectoryProbeFailure identifies an inconclusive guest probe in CLI output
+// consumed by the workbench.
+const DirectoryProbeFailure = "could not verify directory access in VM"
+
 // ErrLimaOverrides is returned while the backend's own config would add to
 // what agent-vm sets for every VM (Lima's _config/default.yaml and
 // override.yaml).
@@ -93,6 +97,8 @@ type Settings struct {
 
 	// noEphemeralPorts: see ephemeralPorts.
 	noEphemeralPorts bool
+	// noImplicitPortForwards leaves only explicit forwards on a Cage VM.
+	noImplicitPortForwards bool
 }
 
 // ephemeralPorts is the guest kernel's range for the ports a program gets

@@ -105,12 +105,11 @@
 }
 
 /* ── Content column ──────────────────────────────────────── */
+/* Every section shares this one column. A section with its own width or
+   padding makes the text jump sideways when switching sections. */
 .settings-page .settings-content {
   padding: 48px var(--s-gutter) 72px;
   font-size: var(--s-md);
-}
-.settings-page .settings-content.settings-content--remote {
-  padding: 48px clamp(16px, 4vw, 64px) 72px;
 }
 
 /* Section title: the one large heading on each page. */
@@ -857,12 +856,6 @@
   font-size: var(--s-xs);
 }
 
-/* Account identity and usage share one continuous settings page. */
-.settings-page .settings-content--account {
-  --s-content: 960px;
-  --s-gutter: max(32px, calc((100% - var(--s-content)) / 2));
-  padding-top: 36px;
-}
 .account-profile { margin-bottom: 20px; }
 .account-profile fieldset { align-items: center; gap: 10px; }
 .account-page-title {
@@ -946,12 +939,9 @@
   .account-avatar-overlay svg { width: 16px; height: 16px; }
 }
 @media (max-width: 720px) {
-  .settings-page .settings-content--account { --s-gutter: 20px; }
   .settings-page .account-settings > .token-usage { padding: 16px; }
 }
 @media (max-width: 520px) {
-  .settings-page:has(.settings-content--account) .settings-sidebar { width: 116px; }
-  .settings-page .settings-content--account { --s-gutter: 12px; }
   .settings-page .account-settings > .token-usage { padding: 12px; }
   .account-avatar-edit .account-avatar.large { width: 80px; height: 80px; font-size: 32px; }
   .settings-page .settings-content input.account-profile-name:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) { font-size: 1.5rem; }

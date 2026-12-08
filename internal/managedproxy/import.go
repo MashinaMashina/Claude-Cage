@@ -49,6 +49,10 @@ func Parse(data []byte, sourceID string) ([]Node, error) {
 // Node import keeps remote files from changing listeners, routes, or file paths.
 // Store.Import separately adopts the bounded source-specific node resolver list.
 func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
+	return parseSourceNodes(data, sourceID, map[string]*RelayGroup{})
+}
+
+func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGroup) ([]Node, []NodeIssue, error) {
 	if len(data) == 0 || len(data) > MaxImport {
 		return nil, nil, errors.New("配置为空或超过 8 MiB")
 	}
@@ -105,8 +109,11 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 		name, _ := p["name"].(string)
 		typ, _ := p["type"].(string)
 		server, _ := p["server"].(string)
+		notice := subscriptionNoticeLabel(name, server, p)
 		issue := NodeIssue{Index: i + 1}
-		if len(name) <= 240 {
+		if notice != "" {
+			issue.Name = notice // Do not copy a subscription URL or token from the notice.
+		} else if len(name) <= 240 {
 			issue.Name = name
 		}
 		if types[typ] {
@@ -117,6 +124,8 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 			issue.Reason = presetReasons[i]
 		case keyErrors[i] != nil:
 			issue.Reason = keyErrors[i].Error()
+		case notice != "":
+			issue.Reason = "订阅信息占位节点"
 		case strings.TrimSpace(name) == "" || len(name) > 240:
 			issue.Reason = "节点名称为空或过长"
 		case counts[name] > 1:
@@ -148,6 +157,7 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 					issue.Reason = err.Error()
 				}
 			}
+			defaultRealityFingerprint(p)
 		}
 		issues[i] = issue
 		if issue.Reason != "" {
@@ -158,20 +168,28 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 		names[name], indexes[id] = id, i
 		candidates = append(candidates, Node{ID: id, Name: name, Type: typ, Config: p})
 	}
-	groups := singleNodeGroups(input.Groups)
+	// Only direct candidates can form one automatic hop. Flattening a
+	// candidate's own dialer would change the path to the exit.
+	direct := map[string]bool{}
+	for _, n := range candidates {
+		_, chained := n.Config["dialer-proxy"]
+		direct[n.ID] = !chained
+	}
+	groups := importDialerGroups(input.Groups, sourceID, names, direct, relays)
 	byID := map[string]Node{}
 	for _, n := range candidates {
 		p := n.Config
 		p["name"], p["udp"] = n.ID, false
 		if v, exists := p["dialer-proxy"]; exists {
-			target, ok := v.(string)
-			if ok && names[target] == "" {
-				target = resolveGroupNode(target, groups, names)
+			name, _ := v.(string)
+			target := names[name]
+			if target == "" {
+				target = groups[name]
 			}
-			if !ok || names[target] == "" {
+			if target == "" {
 				issues[indexes[n.ID]].Reason = "代理链必须引用同一来源中成功导入的具体节点，不能引用 DIRECT 或选择分组"
 			} else {
-				p["dialer-proxy"] = names[target]
+				p["dialer-proxy"] = target
 			}
 		}
 		byID[n.ID] = n
@@ -193,11 +211,17 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 			return false
 		}
 		state[id] = 1
-		if target, _ := byID[id].Config["dialer-proxy"].(string); target != "" && !usable(target) {
-			if issues[i].Reason == "" {
-				issues[i].Reason = "代理链依赖的中转节点不可用或存在循环"
+		target, _ := byID[id].Config["dialer-proxy"].(string)
+		if parent, ok := byID[target]; ok {
+			if !usable(target) {
+				if issues[i].Reason == "" {
+					issues[i].Reason = "代理链依赖的中转节点不可用或存在循环"
+				}
+				return false
 			}
-			return false
+			if parent.NeedsRelay() {
+				byID[id].Config["dialer-proxy"] = pendingDialer
+			}
 		}
 		state[id] = 2
 		return true
@@ -224,20 +248,59 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 		}
 		return nil, skipped, fmt.Errorf("没有可导入的节点，已跳过 %d 个；%s", len(skipped), strings.Join(details, "；"))
 	}
+	used := map[string]bool{}
+	for _, n := range out {
+		via, _ := n.Config["dialer-proxy"].(string)
+		used[via] = true
+	}
+	for id := range relays {
+		if !used[id] {
+			delete(relays, id)
+		}
+	}
 	return out, skipped, nil
 }
 
-// singleNodeGroups maps each proxy group to its members when the group lists
-// them explicitly. Groups that add members from providers or filters are left
-// out, so their membership is never guessed.
-func singleNodeGroups(groups []map[string]any) map[string][]string {
-	out := map[string][]string{}
+// defaultRealityFingerprint gives a REALITY node without client-fingerprint
+// the Chrome ClientHello. The core otherwise sends Go's own ClientHello, which
+// REALITY servers accept but never forward data for (#1260). Shadowrocket,
+// Surge and Xray clients send a browser fingerprint by default, so their
+// exports omit it. Every import path ends here, so the default is set once.
+func defaultRealityFingerprint(p map[string]any) {
+	if _, reality := p["reality-opts"]; !reality {
+		return
+	}
+	if fp, _ := p["client-fingerprint"].(string); fp == "" {
+		p["client-fingerprint"] = "chrome"
+	}
+}
+
+// A pending node retains an explicit rejecting dialer in every generated
+// config, including account routes and configurations read by older clients.
+const pendingDialer = "REJECT"
+
+var ErrRelayRequired = errors.New("请在代理链中为此节点配置中转")
+
+func (n Node) NeedsRelay() bool { return n.Config["dialer-proxy"] == pendingDialer }
+
+// importDialerGroups resolves singleton wrappers and the two automatic group
+// strategies supported by Cage. Never forward provider URLs or probe options.
+func importDialerGroups(groups []map[string]any, sourceID string, names map[string]string, direct map[string]bool, relays map[string]*RelayGroup) map[string]string {
+	resolved := map[string]string{}
+	aliases := map[string]string{}
+	seen := map[string]bool{}
 	for _, g := range groups {
 		name, _ := g["name"].(string)
-		raw, _ := g["proxies"].([]any)
-		if name == "" || len(raw) == 0 {
+		if name == "" {
 			continue
 		}
+		if seen[name] {
+			delete(aliases, name)
+			resolved[name] = ""
+			continue
+		}
+		seen[name] = true
+		raw, _ := g["proxies"].([]any)
 		dynamic := false
 		for key := range g {
 			switch optionKey(key) {
@@ -246,44 +309,55 @@ func singleNodeGroups(groups []map[string]any) map[string][]string {
 			}
 		}
 		if dynamic {
+			resolved[name] = pendingDialer
 			continue
 		}
-		members := make([]string, 0, len(raw))
-		for _, m := range raw {
-			member, ok := m.(string)
-			if !ok {
-				members = nil
+		if len(raw) == 1 {
+			aliases[name], _ = raw[0].(string)
+			continue
+		}
+		if len(raw) < 2 {
+			continue
+		}
+		resolved[name] = pendingDialer
+		strategy, _ := g["type"].(string)
+		if !validRelayStrategy(strategy) || len(raw) > MaxRelayGroupNodes {
+			continue
+		}
+		var ids []string
+		members := map[string]bool{}
+		for _, member := range raw {
+			node, _ := member.(string)
+			id := names[node]
+			if !direct[id] || members[id] {
 				break
 			}
-			members = append(members, member)
+			members[id] = true
+			ids = append(ids, id)
 		}
-		if members != nil {
-			if _, duplicate := out[name]; duplicate {
-				out[name] = nil
-				continue
+		if len(ids) == len(raw) {
+			hash := sha256.Sum256([]byte(sourceID + "\x00" + name))
+			id := "relay-" + hex.EncodeToString(hash[:12])
+			relays[id] = &RelayGroup{Strategy: strategy, NodeIDs: ids}
+			resolved[name] = id
+		}
+	}
+	for name := range aliases {
+		target := name
+		for range 8 {
+			member := aliases[target]
+			if id := names[member]; id != "" {
+				resolved[name] = id
+				break
 			}
-			out[name] = members
+			if _, alias := aliases[member]; !alias {
+				resolved[name] = resolved[member]
+				break
+			}
+			target = member
 		}
 	}
-	return out
-}
-
-// resolveGroupNode follows a dialer-proxy that names a group with exactly one
-// member until it reaches a node of this source. Groups with several members,
-// DIRECT, missing members and cycles are not resolved: the chosen hop of such a
-// group depends on runtime selection, which an imported node cannot carry.
-func resolveGroupNode(target string, groups map[string][]string, names map[string]string) string {
-	for range 8 {
-		members, ok := groups[target]
-		if !ok || len(members) != 1 {
-			return ""
-		}
-		target = members[0]
-		if names[target] != "" {
-			return target
-		}
-	}
-	return ""
+	return resolved
 }
 
 // inlineProviderNodes reads nodes from inline proxy-providers in file order.
@@ -326,6 +400,39 @@ func inlineProviderNodes(node *yaml.Node) ([]map[string]any, []string) {
 // Mihomo's decoder matches keys case-insensitively and treats '_' as '-'.
 func optionKey(key string) string {
 	return strings.ToLower(strings.ReplaceAll(key, "_", "-"))
+}
+
+// Some subscriptions encode notices as proxies at this exact endpoint.
+// Require both signals; the endpoint and descriptive names are valid on their own.
+func subscriptionNoticeLabel(name, server string, config map[string]any) string {
+	if server != "8.8.8.8" {
+		return ""
+	}
+	foundPort := false
+	for key, value := range config {
+		if !strings.EqualFold(key, "port") {
+			continue
+		}
+		if foundPort || (value != 8 && value != "8") {
+			return ""
+		}
+		foundPort = true
+	}
+	if !foundPort {
+		return ""
+	}
+	name = strings.TrimSpace(name)
+	if strings.HasPrefix(name, "强烈推荐使用官方客户端") {
+		return "强烈推荐使用官方客户端"
+	}
+	if i := strings.IndexAny(name, ":："); i >= 0 {
+		label := strings.TrimSpace(name[:i])
+		switch label {
+		case "剩余流量", "距离下次重置剩余", "套餐到期", "官网":
+			return label
+		}
+	}
+	return ""
 }
 
 func normalizeImportKeys(p map[string]any, keys ...string) error {

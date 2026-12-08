@@ -19,6 +19,11 @@ func buildTestGPTImage(t *testing.T, path string, totalBytes int64, partitions [
 		t.Fatal(err)
 	}
 	defer f.Close()
+	// NTFS fills a non-sparse file with zeros up to the backup GPT written
+	// near its end: 20 GiB of writes. Unix files are sparse already.
+	if err := sparseStorageFile(f); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.Truncate(totalBytes); err != nil {
 		t.Fatal(err)
 	}

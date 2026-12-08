@@ -9,10 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const browserResponseLimit = 1 << 20
@@ -106,13 +106,15 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 	}
 	response, err := c.open(ctx, token, method, path, "application/json", reader, int64(len(body)), timeout)
 	if err != nil {
-		diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s transport=%v", path, err))
-		return nil, usererror.Wrap(browserOperation(path), err, "请确认环境仍在运行，并重新连接浏览器；持续失败时在设置中导出诊断包。")
+		failure := browserTransportError(browserOperation(path), err, "请确认环境仍在运行，并重新连接浏览器；持续失败时在设置中导出诊断包。")
+		route, _, _ := strings.Cut(path, "?")
+		diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s transport=%v", route, failure))
+		return nil, failure
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, browserResponseLimit+1))
 	if err != nil {
-		return nil, usererror.Wrap(browserOperation(path), err, "浏览器结果没有完整返回，请重新连接后核对本次操作是否已生效。")
+		return nil, browserTransportError(browserOperation(path), err, "浏览器结果没有完整返回，请重新连接后核对本次操作是否已生效。")
 	}
 	if len(data) > browserResponseLimit {
 		return nil, errors.New(browserOperation(path) + "失败：浏览器返回的数据超过 1 MiB，已停止读取。请关闭不再使用的标签页或扩展后再试；持续出现时导出诊断包。")
@@ -120,8 +122,17 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 	if response.StatusCode != http.StatusOK {
 		var result struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(data, &result)
+		// Older guests sent Node's ENOSPC message in a 400. Never forward
+		// the raw message: it can contain a private path.
+		if path == "/homepage" && ((response.StatusCode == http.StatusInsufficientStorage && result.Code == "disk_full") ||
+			(response.StatusCode == http.StatusBadRequest && strings.HasPrefix(result.Error, "ENOSPC:"))) {
+			diagnostics.Log("warn", "browser", "operation=/homepage reason=disk_full")
+			return nil, errors.New("客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。")
+		}
+
 		known := map[string]string{
 			"Tab no longer exists": "标签页已关闭。请重新打开网页后再操作。",
 			"Browser is starting":  "浏览器仍在启动。请等待启动完成后再操作。",

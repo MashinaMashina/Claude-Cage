@@ -6,8 +6,9 @@ import React, {
   useState,
 } from "react";
 import { api, native, nativeAvailable } from "./api";
-import { isWindows } from "./platform.mjs";
+import { isMac } from "./platform.mjs";
 import {
+  appearanceSurface,
   defaultAppearance,
   normalizeAppearance,
   themeVariables,
@@ -89,12 +90,15 @@ export function AppearanceProvider({ children }) {
       "--control-cursor",
       appearance.pointerCursors ? "pointer" : "default",
     );
+    const surface = appearanceSurface({
+      isMac,
+      opaqueWindows: theme.opaqueWindows,
+      fontSmoothing: appearance.fontSmoothing,
+    });
     root.dataset.theme = variant;
     root.dataset.preset = theme.preset || "custom";
-    // Windows WebView2 uses an opaque window surface; running backdrop-filter
-    // over it disables ClearType subpixel AA in the sidebar without translucency.
-    root.dataset.translucent = String(!isWindows && !theme.opaqueWindows);
-    root.dataset.fontSmoothing = String(appearance.fontSmoothing);
+    root.dataset.translucent = String(surface.translucent);
+    root.dataset.fontSmoothing = String(surface.fontSmoothing);
     root.dataset.blurStatusNetwork = String(appearance.blurStatusNetwork);
     root.dataset.reducedMotion = String(
       appearance.reducedMotion === "on" ||
@@ -114,7 +118,7 @@ export function AppearanceProvider({ children }) {
         hover: variables["--hover"],
         selected: variables["--selected"],
         danger: variables["--danger"],
-        translucent: !theme.opaqueWindows,
+        translucent: surface.translucent,
       }).catch(() =>
         setError("外观已应用到工作台，原生窗口未能同步，请重新打开 Cage。"),
       );

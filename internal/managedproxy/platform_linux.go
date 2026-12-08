@@ -100,9 +100,6 @@ func stopLinuxProcess(record linuxCoreRecord, core string) error {
 	if err != nil {
 		return err
 	}
-	if resolved != record.Executable {
-		return errors.New("Cage 代理进程不属于当前安装目录")
-	}
 	fd, err := unix.PidfdOpen(record.PID, 0)
 	if errors.Is(err, unix.ESRCH) {
 		return nil
@@ -131,6 +128,9 @@ func stopLinuxProcess(record linuxCoreRecord, core string) error {
 		// The recorded process has exited and this PID now belongs to someone
 		// else. Discard the stale record without signaling the new owner.
 		return nil
+	}
+	if resolved != record.Executable {
+		return errCoreFromOtherInstall
 	}
 	for _, signal := range []unix.Signal{unix.SIGTERM, unix.SIGKILL} {
 		if err := unix.PidfdSendSignal(fd, signal, nil, 0); errors.Is(err, unix.ESRCH) {

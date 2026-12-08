@@ -67,6 +67,18 @@ try {
     if ($shadow -notlike "*zlib1.dll from C:\Windows\System32*" -or $shadow -notlike "*'gcc -BD:/msys64/ucrt64/bin/'*") {
         throw 'Possible System32 zlib conflict lacks the installation-specific workaround.'
     }
+    foreach ($case in @(@('CC', 'gcc -print-prog-name=cc1'), @('CXX', 'g++ -print-prog-name=cc1plus'))) {
+        $summary = "Preflight: $($case[0]) compile/link exited with 1 (0x00000001)."
+        $summary | Set-Content -LiteralPath $log
+        $hint = Get-WindowsCompilerPreflightError @diagnostic -SystemZlib $false
+        if (!$hint.Contains($case[1]) -or $hint.Contains('0xC0000135')) {
+            throw 'An unexplained GCC driver failure should identify the matching front end without guessing its status.'
+        }
+        @('error: unexpected token', $summary) | Set-Content -LiteralPath $log
+        if ((Get-WindowsCompilerPreflightError @diagnostic -SystemZlib $false).Contains('-print-prog-name')) {
+            throw 'A reported compiler error should lead to the compiler log.'
+        }
+    }
     'as.exe: returned 1 exit status' | Set-Content -LiteralPath $log
     if ((Get-WindowsCompilerPreflightError @diagnostic -SystemZlib $true) -notlike "*'gcc -BD:/msys64/ucrt64/bin/'*") {
         throw 'An assembler failure beside a System32 zlib1.dll lacked the -B workaround.'
@@ -74,6 +86,91 @@ try {
     'ld.exe: cannot find -lfoo' | Set-Content -LiteralPath $log
     if ((Get-WindowsCompilerPreflightError @diagnostic -SystemZlib $true) -like '*zlib1.dll*') {
         throw 'An unrelated compiler error should not be attributed to a system DLL.'
+    }
+    $environmentChecked = ''
+    if ($IsWindows -and $env:CAGE_MSYS2_ROOT) {
+        # Issue #1370: the native compiler check must receive caller CC and CXX
+        # exactly as set, whether or not MSYS2's path heuristic would rewrite them.
+        $msys = [IO.Path]::GetFullPath($env:CAGE_MSYS2_ROOT)
+        $uclib = Join-Path $msys 'ucrt64/bin'
+        $bin = ($uclib -replace '\\', '/') + '/'
+        $stage = Join-Path $root 'preflight'
+        [void][IO.Directory]::CreateDirectory($stage)
+        $recorder = Join-Path $stage 'record-compiler.py'
+        @'
+import json, os, subprocess, sys
+from pathlib import Path
+variable, *arguments = sys.argv[1:]
+seen = {name: os.environ.get(name) for name in (variable, "CAGE_TEST_KEEP", "CCACHE_DIR")}
+Path(sys.argv[0]).with_name(f"{variable}.json").write_text(json.dumps(seen), encoding="utf-8")
+compiler = Path(sys.executable).with_name("g++.exe" if variable == "CXX" else "gcc.exe")
+sys.exit(subprocess.call([str(compiler), *arguments]))
+'@ | Set-Content -LiteralPath $recorder -Encoding ascii
+        # CC: drive-qualified path with native quoting and backslashes. CXX: a valid
+        # current-drive root path (/msys64/...), which MSYS2 would otherwise
+        # rewrite into a missing file; bash therefore starts on the MSYS2 drive.
+        $expected = @{
+            CC = "`"$(Join-Path $uclib 'python.exe')`" `"$recorder`" CC -B$bin"
+            CXX = "$($bin.Substring(2))python.exe `"$($recorder -replace '\\', '/')`" CXX -B$bin"
+        }
+        $saved = @{}
+        foreach ($name in @('CC', 'CXX', 'CCACHE_DIR', 'CAGE_TEST_KEEP', 'MSYS2_ENV_CONV_EXCL', 'MSYSTEM', 'PATH')) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        Push-Location -LiteralPath $msys
+        try {
+            $env:CC = $expected.CC
+            $env:CXX = $expected.CXX
+            $env:CCACHE_DIR = $env:CAGE_TEST_KEEP = '/usr'
+            $env:MSYS2_ENV_CONV_EXCL = 'CAGE_TEST_KEEP='
+            $env:MSYSTEM = 'UCRT64'
+            $env:PATH = "$uclib;$(Join-Path $msys 'usr/bin');$($saved.PATH)"
+            $preflight = & {
+                $ErrorActionPreference = 'Continue'
+                $output = & (Join-Path $msys 'usr/bin/bash.exe') --noprofile --norc (Join-Path $PSScriptRoot 'build-qemu-windows.sh') preflight $stage 2>&1 | ForEach-Object { "$_" }
+                @{ Exit = $LASTEXITCODE; Output = $output -join "`n" }
+            }
+        } finally {
+            Pop-Location
+            foreach ($name in $saved.Keys) {
+                # PowerShell converts an untyped null to an empty string for this .NET call.
+                # An absent compiler override must stay absent for the QEMU fingerprint.
+                if ($null -eq $saved[$name]) {
+                    [Environment]::SetEnvironmentVariable($name, [NullString]::Value)
+                } else {
+                    [Environment]::SetEnvironmentVariable($name, $saved[$name])
+                }
+            }
+        }
+        foreach ($name in $saved.Keys) {
+            $actual = [Environment]::GetEnvironmentVariable($name)
+            if (($null -eq $saved[$name]) -ne ($null -eq $actual) -or $saved[$name] -cne $actual) {
+                throw "The compiler preflight test changed the caller's $name."
+            }
+        }
+        if ($preflight.Exit -ne 0) { throw "The QEMU compiler preflight rejected caller CC and CXX:`n$($preflight.Output)" }
+        foreach ($variable in @('CC', 'CXX')) {
+            $seen = Get-Content -LiteralPath (Join-Path $stage "$variable.json") -Raw | ConvertFrom-Json
+            if ($seen.$variable -cne $expected[$variable]) { throw "The native compiler check received a rewritten $variable`: $($seen.$variable)" }
+        }
+        if ($seen.CAGE_TEST_KEEP -cne '/usr') { throw "The caller's MSYS2_ENV_CONV_EXCL entries were dropped." }
+        if ($seen.CCACHE_DIR -ceq '/usr') { throw 'Only CC and CXX may skip MSYS2 path conversion, but CCACHE_DIR did too.' }
+        $environmentChecked = ' and environment'
+    } else {
+        Write-Warning 'Skipping the MSYS2 compiler environment check: run on Windows with CAGE_MSYS2_ROOT set.'
+    }
+    # Issue #1525: the selected Node must copy licenses under a non-ASCII path before QEMU.
+    $crash = Get-NodeCopyPreflightError 'C:\node\node.exe' 'v24.14.0' (-1073740791) 'D:\源码\licenses'
+    if ($crash -notlike '*v24.14.0*0xC0000409*fs.cpSync*Node.js 24*' -or (Get-NodeCopyPreflightError 'node' 'v24.23.0' 0 'x')) {
+        throw 'The Node copy preflight must name the version and crash status and suggest a supported Node.'
+    }
+    $node = Get-BuildCommand @('node.exe', 'node') -Optional
+    if ($node) {
+        $copyProbe = Join-Path $root '中文 路径/licenses'
+        Assert-NodeFileCopy $node (Split-Path $PSScriptRoot -Parent) $copyProbe
+        if (-not (Test-Path -LiteralPath (Join-Path $copyProbe 'exit-country-data') -PathType Container)) {
+            throw 'The Node preflight did not exercise the recursive directory copy.'
+        }
     }
     $downloads = Join-Path $root 'downloads'
     $script:downloadContent = 'truncated payload'
@@ -170,5 +267,5 @@ try {
             throw 'Get-VerifiedDependency did not fall back to Invoke-WebRequest after shared downloader failure.'
         }
     }
-    Write-Output 'PASS: QEMU cache locking, rollback, interrupted rebuild recovery, custom output ownership, compiler preflight diagnosis, dependency retry, and GitHub mirror downloads.'
+    Write-Output "PASS: QEMU cache locking, rollback, interrupted rebuild recovery, custom output ownership, compiler preflight diagnosis$environmentChecked, Node copy preflight, dependency retry, and GitHub mirror downloads."
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,7 +12,7 @@ const envScript = path.join(repoRoot, "scripts", "macos-build-env.sh");
 const bashPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 
 async function createFixture(t, { sdks = [], xcrunScript }) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cage-macos-build-env-"));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "cage-macos-build-env-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const binDir = path.join(root, "bin");
   const sdkDir = path.join(root, "SDKs");
@@ -28,7 +29,24 @@ async function createFixture(t, { sdks = [], xcrunScript }) {
   return { root, binDir, sdkDir, workDir };
 }
 
-function runCheck({ binDir, sdkDir, workDir }, { env = {}, extraRoots = [] } = {}) {
+function runCheck(fixture, options) {
+  return spawnSync(...checkCommand(fixture, options));
+}
+
+function runCheckAsync(fixture, options) {
+  const [file, args, spawnOptions] = checkCommand(fixture, options);
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, spawnOptions);
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+function checkCommand({ binDir, sdkDir, workDir }, { env = {}, extraRoots = [] } = {}) {
   const roots = [sdkDir, ...extraRoots].map((r) => JSON.stringify(r)).join(" ");
   const command = [
     "set -euo pipefail",
@@ -36,6 +54,7 @@ function runCheck({ binDir, sdkDir, workDir }, { env = {}, extraRoots = [] } = {
     `macos_sdk_roots() { printf '%s\\n' ${roots}; }`,
     "macos_check_toolchain",
     'printf "SELECTED_SDKROOT=%s\\n" "${SDKROOT:-}"',
+    'for flag in ${swift_flags[@]+"${swift_flags[@]}"}; do printf "SWIFT_FLAG=%s\\n" "$flag"; done',
   ].join("\n");
   const childEnv = {
     ...process.env,
@@ -43,11 +62,7 @@ function runCheck({ binDir, sdkDir, workDir }, { env = {}, extraRoots = [] } = {
     ...env,
   };
   if (!("SDKROOT" in env)) delete childEnv.SDKROOT;
-  return spawnSync(bashPath, ["-c", command], {
-    cwd: workDir,
-    env: childEnv,
-    encoding: "utf8",
-  });
+  return [bashPath, ["-c", command], { cwd: workDir, env: childEnv, encoding: "utf8" }];
 }
 
 test(
@@ -211,6 +226,197 @@ exit 1
   },
 );
 
+// Command Line Tools stub for #1095: swiftc reports the duplicate SwiftBridging
+// module unless it receives an existing -ivfsoverlay file.
+const bridgingXcrun = `
+tool="$1"; shift
+case "$tool" in
+  clang) exit 0 ;;
+  --find) [ "$1" = swiftc ] && printf '%s\\n' "$FAKE_SWIFTC" && exit 0; exit 1 ;;
+  swiftc) ;;
+  *) exit 1 ;;
+esac
+[ -z "\${SDKROOT:-}" ] || { echo UNEXPECTED_FALLBACK >&2; exit 1; }
+overlay=""; next=0
+for arg in "$@"; do
+  if [ "$next" = 1 ] && [ "$arg" != -Xcc ]; then overlay="$arg"; next=0; fi
+  [ "$arg" = -ivfsoverlay ] && next=1
+done
+if [ -n "$overlay" ] && [ -f "$overlay" ] && [ -z "\${FAKE_OVERLAY_FAILS:-}" ]; then
+  printf '%s\\n' "$overlay" >> "$FAKE_OVERLAY_LOG"
+  exit 0
+fi
+include="\${FAKE_SWIFTC%/bin/swiftc}/include/swift"
+echo "$include/\${FAKE_DIAG_OLD:-module.modulemap}:1:8: error: redefinition of module 'SwiftBridging'" >&2
+echo "$include/bridging.modulemap:1:8: note: previously defined here" >&2
+exit 1
+`;
+const bridgingModule = 'module SwiftBridging {\n  header "bridging"\n  export *\n}\n';
+const otherModule = 'module SwiftOther {\n  header "other.h"\n  export *\n}\n';
+
+// Paths contain quotes, a backslash, spaces and $ to check shell and JSON quoting.
+async function bridgingFixture(t, { oldMap, newMap = bridgingModule }) {
+  const fixture = await createFixture(t, { sdks: ["MacOSX15.5.sdk"], xcrunScript: bridgingXcrun });
+  const toolchain = path.join(fixture.root, 'Command Line "Tools" \\ $x', "usr");
+  const include = path.join(toolchain, "include", "swift");
+  await mkdir(include, { recursive: true });
+  await writeFile(path.join(include, "module.modulemap"), oldMap);
+  if (newMap !== null) await writeFile(path.join(include, "bridging.modulemap"), newMap);
+  const workDir = path.join(fixture.root, 'work "q" \\ $x');
+  await mkdir(workDir);
+  const overlayLog = path.join(fixture.root, "overlay.log");
+  const cache = path.join(workDir, "_output", "cache", "swift-bridging");
+  const options = (extra = {}) => ({
+    env: { FAKE_SWIFTC: path.join(toolchain, "bin", "swiftc"), FAKE_OVERLAY_LOG: overlayLog, ...extra },
+  });
+  const finish = async (res) => {
+    assert.equal(await readFile(path.join(include, "module.modulemap"), "utf8"), oldMap, "system file changed");
+    const flags = res.stdout.split("\n").filter((l) => l.startsWith("SWIFT_FLAG=")).map((l) => l.slice(11));
+    return { res, flags };
+  };
+  return {
+    include,
+    workDir,
+    cache,
+    overlayLog,
+    run: (extra, directory = workDir) => finish(runCheck({ ...fixture, workDir: directory }, options(extra))),
+    runAsync: async (extra) => finish(await runCheckAsync({ ...fixture, workDir }, options(extra))),
+  };
+}
+
+test(
+  "maps a leftover SwiftBridging module map to a published private copy (#1095)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const fx = await bridgingFixture(t, {
+      oldMap: `// old toolchain\n${bridgingModule.replace(/}\n$/, "} // end\n")}\n${otherModule}`,
+    });
+    const { res, flags } = await fx.run();
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /leftover .*module\.modulemap that duplicates SwiftBridging/);
+    assert.doesNotMatch(res.stderr, /redefinition of module|could not safely/);
+    const files = (await readdir(fx.cache)).sort();
+    assert.equal(files.length, 2, files.join());
+    const [copyName, overlayName] = files;
+    const key = copyName.match(/^([0-9a-f]{64})\.modulemap$/)?.[1];
+    assert.ok(key, copyName);
+    assert.equal(overlayName, `${key}.yaml`);
+    const overlay = path.join(fx.cache, overlayName);
+    assert.deepEqual(flags, ["-Xcc", "-ivfsoverlay", "-Xcc", overlay]);
+    // The probe ran once with a candidate inside the private probe directory.
+    const probed = (await readFile(fx.overlayLog, "utf8")).trim().split("\n");
+    assert.equal(probed.length, 1);
+    assert.match(probed[0], /_output\/toolchain-check\.[^/]+\/bridging\.yaml$/);
+    const mapping = JSON.parse(await readFile(overlay, "utf8"));
+    assert.equal(mapping["overlay-relative"], true);
+    const { roots } = mapping;
+    assert.equal(roots[0].name, fx.include);
+    assert.deepEqual(roots[0].contents, [
+      { name: "module.modulemap", type: "file", "external-contents": copyName },
+    ]);
+    const copy = await readFile(path.join(fx.cache, copyName), "utf8");
+    assert.equal(copy, `// old toolchain\n\n${otherModule}`);
+    assert.deepEqual(await readdir(path.join(fx.workDir, "_output")), ["cache"]);
+  },
+);
+
+test(
+  "reuses the published module map after moving a checkout (#1095)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const fx = await bridgingFixture(t, { oldMap: bridgingModule + otherModule });
+    const first = await fx.run();
+    assert.equal(first.res.status, 0, first.res.stderr);
+    const original = await stat(first.flags[3]);
+    const moved = fx.workDir + "-moved";
+    await rename(fx.workDir, moved);
+    const next = await fx.run({}, moved);
+    assert.equal(next.res.status, 0, next.res.stderr);
+    const overlay = next.flags[3];
+    assert.equal((await stat(overlay)).ino, original.ino);
+    const mapping = JSON.parse(await readFile(overlay, "utf8"));
+    const replacement = mapping.roots[0].contents[0]["external-contents"];
+    assert.equal(await readFile(path.resolve(path.dirname(overlay), replacement), "utf8"), otherModule);
+  },
+);
+
+test(
+  "repeated and concurrent builds share the published overlay without rewriting or deleting it (#1095)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const fx = await bridgingFixture(t, { oldMap: bridgingModule });
+    const first = await fx.run();
+    assert.equal(first.res.status, 0, first.res.stderr);
+    const overlay = first.flags[3];
+    const before = await stat(overlay);
+    // Another build's entry (for example from a different toolchain) must survive.
+    const unrelated = path.join(fx.cache, `${"0".repeat(64)}.yaml`);
+    await writeFile(unrelated, "in use by another build\n");
+    const runs = await Promise.all([fx.runAsync(), fx.runAsync(), fx.runAsync(), fx.run()]);
+    for (const { res, flags } of runs) {
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(flags, first.flags);
+    }
+    const after = await stat(overlay);
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.equal(await readFile(unrelated, "utf8"), "in use by another build\n");
+    assert.equal((await readdir(fx.cache)).length, 3);
+    assert.deepEqual(await readdir(path.join(fx.workDir, "_output")), ["cache"]);
+
+    // Different content under the published name is never replaced.
+    await writeFile(overlay, "conflicting content\n");
+    const conflict = await fx.run();
+    assert.equal(conflict.res.status, 1);
+    assert.match(conflict.res.stderr, /redefinition of module 'SwiftBridging'/);
+    assert.deepEqual(conflict.flags, []);
+    assert.equal(await readFile(overlay, "utf8"), "conflicting content\n");
+  },
+);
+
+test(
+  "keeps the SwiftBridging diagnostic when the overlay is not provably safe (#1095)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const cases = {
+      "declaration after the closing brace": {
+        oldMap: 'module SwiftBridging {\n  header "bridging"\n} module SwiftOther {\n  header "other.h"\n}\n',
+      },
+      "submodule inside the old block": {
+        oldMap: 'module SwiftBridging {\n  header "bridging"\n  module Extra { header "extra.h" }\n}\n',
+      },
+      "attributed old block": { oldMap: 'module SwiftBridging [system] {\n  header "bridging"\n}\n' },
+      "bridging.modulemap is missing": { oldMap: bridgingModule, newMap: null },
+      "diagnostic names a different module map": { oldMap: bridgingModule, env: { FAKE_DIAG_OLD: "other.modulemap" } },
+      "swiftc still fails with the overlay": { oldMap: bridgingModule, env: { FAKE_OVERLAY_FAILS: "1" } },
+    };
+    for (const [name, { env, ...options }] of Object.entries(cases)) {
+      const fx = await bridgingFixture(t, options);
+      const { res, flags } = await fx.run(env);
+      assert.equal(res.status, 1, name);
+      assert.match(res.stderr, /redefinition of module 'SwiftBridging'/, name);
+      assert.match(res.stderr, /could not safely work around/, name);
+      assert.doesNotMatch(res.stderr, /UNEXPECTED_FALLBACK/, name);
+      assert.deepEqual(flags, [], name);
+      assert.ok(!existsSync(fx.cache), name);
+      assert.deepEqual(await readdir(path.join(fx.workDir, "_output")), [], name);
+    }
+  },
+);
+
+test("every Swift compile in the build and test entry points passes swift_flags (#1095)", async () => {
+  for (const name of ["build-app.sh", "build-client.sh", "test-app-updates.sh", "test-account-device.sh"]) {
+    const script = await readFile(path.join(repoRoot, "scripts", name), "utf8");
+    assert.match(script, /^\s*source scripts\/macos-build-env\.sh$/m, name);
+    assert.match(script, /^\s*macos_check_toolchain$/m, name);
+    const calls = script.match(/xcrun swiftc?\b[^\n]*/g) ?? [];
+    assert.ok(calls.length > 0, name);
+    for (const call of calls) {
+      assert.ok(call.startsWith('xcrun swiftc ${swift_flags[@]+"${swift_flags[@]}"} '), `${name}: ${call}`);
+    }
+  }
+});
+
 test(
   "macos_list_installed_sdks sorts versions descending and deduplicates overlapping roots",
   { skip: process.platform === "win32" },
@@ -296,6 +502,7 @@ test(
       garbage: false,
     };
     const command = `set -euo pipefail\nsource ${JSON.stringify(envScript)}\nmacos_check_node`;
+    await writeStub(binDir, "npm", "echo 10.9.2");
     for (const [version, ok] of Object.entries(cases)) {
       await writeStub(binDir, "node", `echo ${version}`);
       const res = spawnSync(bashPath, ["-c", command], {
@@ -312,9 +519,90 @@ test(
   },
 );
 
+test("npm minimum matches the ui lockfile format (#1443)", async () => {
+  const lock = JSON.parse(await readFile(path.join(repoRoot, "ui", "package-lock.json"), "utf8"));
+  const script = await readFile(envScript, "utf8");
+  // npm documents lockfileVersion 3 as backwards compatible to npm v7.
+  assert.equal(lock.lockfileVersion, 3);
+  assert.equal(script.match(/^macos_npm_minimum=(\d+)$/m)?.[1], "7");
+});
+
+test(
+  "macos_check_node rejects a missing or old npm and reports versions and paths (#1443)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "cage-macos-npm-")));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const binDir = path.join(root, "bin");
+    const oldDir = path.join(root, "old-npm", "bin");
+    await mkdir(binDir, { recursive: true });
+    await mkdir(oldDir, { recursive: true });
+    await writeStub(binDir, "node", "echo v24.11.1");
+    const run = (pathValue) =>
+      spawnSync(
+        bashPath,
+        ["-c", `PATH=${JSON.stringify(pathValue)}\nset -euo pipefail\nsource ${JSON.stringify(envScript)}\nmacos_check_node\necho CHECK_PASSED`],
+        { cwd: root, env: { ...process.env }, encoding: "utf8" },
+      );
+    const hostPath = `${binDir}:/usr/bin:/bin`;
+    const npmPath = path.join(binDir, "npm");
+
+    // Missing npm: PATH holds only the node stub.
+    let res = run(binDir);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /requires npm 7 or later .*lockfileVersion 3.*npm is not on PATH/);
+    assert.ok(res.stderr.includes(`Node.js v24.11.1 is at ${path.join(binDir, "node")}`), res.stderr);
+    assert.match(res.stderr, /does not install npm/);
+    assert.doesNotMatch(res.stdout, /CHECK_PASSED/);
+
+    const bad = {
+      "npm 6 from the issue": "echo 6.14.13",
+      "npm 6 that warns on stderr": "echo 'npm WARN npm does not support Node.js v24.11.1' >&2; echo 6.14.13",
+      "garbage version": "echo garbage",
+      "malformed numeric version": "echo 7.0.0broken",
+      "failed version command with output": "echo 11.0.0; exit 1",
+      "empty output": "exit 0",
+      "npm that crashes": "echo 'TypeError: crash' >&2; exit 1",
+    };
+    for (const [name, body] of Object.entries(bad)) {
+      await writeStub(binDir, "npm", body);
+      res = run(hostPath);
+      assert.equal(res.status, 1, `${name}: ${res.stderr}`);
+      assert.match(res.stderr, /requires npm 7 or later to read ui\/package-lock\.json \(lockfileVersion 3\); found npm /, name);
+      assert.ok(res.stderr.includes(`at ${npmPath} (${npmPath})`), `${name}: ${res.stderr}`);
+      assert.match(res.stderr, /type -a npm/, name);
+      assert.match(res.stderr, /does not install or upgrade npm/, name);
+      assert.doesNotMatch(res.stdout, /CHECK_PASSED/, name);
+    }
+    await writeStub(binDir, "npm", "echo 6.14.13");
+    assert.match(run(hostPath).stderr, /found npm 6\.14\.13 at /);
+
+    // A symlinked old npm is reported with its resolved target.
+    await rm(npmPath);
+    await writeStub(oldDir, "npm", "echo 6.14.13");
+    await symlink("../old-npm/bin/npm", npmPath);
+    res = run(hostPath);
+    assert.equal(res.status, 1, res.stderr);
+    assert.ok(res.stderr.includes(`found npm 6.14.13 at ${npmPath} (${path.join(oldDir, "npm")})`), res.stderr);
+    await rm(npmPath);
+
+    for (const version of ["7.0.0", "9.9.4", "10.9.2", "11.6.2"]) {
+      await writeStub(binDir, "npm", `echo ${version}`);
+      res = run(hostPath);
+      assert.equal(res.status, 0, `${version}: ${res.stderr}`);
+      assert.match(res.stdout, /CHECK_PASSED/);
+      assert.ok(
+        res.stderr.includes(`Using Node.js v24.11.1 at ${path.join(binDir, "node")}`) &&
+          res.stderr.includes(`and npm ${version} at ${npmPath} (${npmPath})`),
+        res.stderr,
+      );
+    }
+  },
+);
+
 // Runs a copy of build-app.sh with stubbed host tools; make and the mihomo
 // download only record their calls.
-async function runBuildApp(t, { nodeVersion, failTarget = "" }) {
+async function runBuildApp(t, { nodeVersion, npmVersion = "10.9.2", failTarget = "" }) {
   const root = await mkdtemp(path.join(os.tmpdir(), "cage-build-app-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const binDir = path.join(root, "bin");
@@ -330,6 +618,7 @@ async function runBuildApp(t, { nodeVersion, failTarget = "" }) {
   await writeStub(binDir, "uv", "exit 0");
   await writeStub(binDir, "xcrun", "exit 0");
   await writeStub(binDir, "node", `echo ${nodeVersion}`);
+  await writeStub(binDir, "npm", `echo ${npmVersion}`);
   await writeStub(
     binDir,
     "make",
@@ -357,6 +646,27 @@ test(
     assert.equal(res.status, 1, res.stderr);
     assert.match(res.stderr, /requires Node\.js \^20\.19\.0 \|\| >=22\.12\.0; found v20\.17\.0/);
     assert.equal(calls, "");
+  },
+);
+
+test(
+  "build-app.sh stops on npm 6 with Node.js 24 before downloading mihomo (#1443)",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { res, calls } = await runBuildApp(t, { nodeVersion: "v24.11.1", npmVersion: "6.14.13" });
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /requires npm 7 or later .*found npm 6\.14\.13 at /);
+    assert.equal(calls, "");
+  },
+);
+
+test(
+  "build-client.sh checks Node.js and npm only when it builds the UI (#1443)",
+  async () => {
+    const script = await readFile(path.join(repoRoot, "scripts", "build-client.sh"), "utf8");
+    const check = script.indexOf('[[ "$skip_ui" == true ]] || macos_check_node');
+    assert.ok(check > script.indexOf("source scripts/macos-build-env.sh"), "check after sourcing");
+    assert.ok(check < script.indexOf("npm --prefix ui ci"), "check before npm ci");
   },
 );
 

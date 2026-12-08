@@ -58,6 +58,12 @@ var publicDiagnostic = regexp.MustCompile(`^(?:` +
 	fileLead + cageFile + `|` + sourceLead + `main\.go:[0-9]+)$`)
 
 func Redact(s string) string {
+	return RedactWithPublicNames(s, nil)
+}
+
+// RedactWithPublicNames keeps exact public protocol names in Agent feedback.
+// A URL, a host with a port or an additional domain label is still private.
+func RedactWithPublicNames(s string, names map[string]bool) string {
 	for _, p := range patterns {
 		s = p.re.ReplaceAllString(s, p.replacement)
 	}
@@ -65,7 +71,11 @@ func Redact(s string) string {
 		if publicDiagnostic.MatchString(match) {
 			return match
 		}
-		return hostInMessage.ReplaceAllString(match, "${1}[host]")
+		parts := hostInMessage.FindStringSubmatch(match)
+		if names[strings.TrimSuffix(parts[2], ".")] {
+			return match
+		}
+		return parts[1] + "[host]"
 	})
 	return strings.ToValidUTF8(s, "�")
 }

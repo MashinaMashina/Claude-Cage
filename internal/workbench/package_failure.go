@@ -19,6 +19,11 @@ const (
 	aptNotFoundNeedle = "unable to locate package"
 )
 
+// APT appends the endpoint it used as "[IP: address port]". Inside the guest
+// that is the install proxy; Redact masks the address but not a bare port. The
+// job log is already redacted, so the address may be the "[ip]" placeholder.
+var aptEndpointNote = regexp.MustCompile(`\s*\[IP: (?:\[ip\]|[^\]])*\]`)
+
 var aptMissingPackage = regexp.MustCompile(`(?i)unable to locate package ([a-z0-9][a-z0-9+.-]*)|package '?([a-z0-9][a-z0-9+.-]*)'? has no installation candidate`)
 
 // aptEvidence is what the setup script reported about a failed apt-get call.
@@ -31,10 +36,19 @@ type aptEvidence struct {
 }
 
 // parseAPTFailure reads the last APT failure marker written by
-// agent-vm.setup.sh together with the output lines before it. It returns nil
+// agent-vm.setup.sh, apt-bootstrap.sh or the desktop installers, together with
+// the output lines before it. It returns nil
 // when the log has no marker, so older guests keep the generic message.
 func parseAPTFailure(log string) *aptEvidence {
 	lines := strings.Split(strings.ReplaceAll(log, "\r", ""), "\n")
+	// On a first boot the Debian dependency script runs under cloud-init, and
+	// Lima relays its marker and APT output wrapped as logrus lines. Read what
+	// the guest printed, so that stage is not reported as a bare exit status.
+	for i, line := range lines {
+		if guest, ok := cloudInitLine(strings.TrimSpace(line)); ok {
+			lines[i] = guest
+		}
+	}
 	at := -1
 	payload := ""
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -80,7 +94,7 @@ func parseAPTFailure(log string) *aptEvidence {
 		}
 	}
 	for i := start; i >= 0 && len(ev.tail) < aptTailLines; i-- {
-		if line := strings.TrimSpace(lines[i]); line != "" {
+		if line := strings.TrimSpace(aptEndpointNote.ReplaceAllString(lines[i], "")); line != "" {
 			ev.tail = append([]string{clip(line, aptTailLineBytes)}, ev.tail...)
 		}
 	}
@@ -125,6 +139,10 @@ func packageInstallFailure(action string, cause error, log string) error {
 		{[]string{"proxy authentication required", "407 proxy"}, "代理服务器拒绝了当前登录凭据", "请在网络与代理设置中更新代理账号或订阅，再应用节点。"},
 		{[]string{aptNotFoundNeedle, "has no installation candidate"}, "软件源中找不到所需的软件包", "请确认软件源可访问且 apt update 已成功，再继续安装。"},
 		{[]string{"no space left on device"}, "磁盘空间不足，无法继续写入", "请释放环境所在磁盘的空间后继续。"},
+		// Any other fetch error (HTTP status, hash or size mismatch). Completed
+		// packages stay in the guest's APT cache, and a retry still goes through
+		// the selected proxy only.
+		{[]string{"failed to fetch", "unable to fetch some archives"}, "APT 未能从软件源下载部分文件", "请检查软件源及所选代理后重试安装。APT 可复用缓存中版本与校验值匹配的软件包。"},
 	} {
 		for _, p := range rule.patterns {
 			if strings.Contains(lower, p) {

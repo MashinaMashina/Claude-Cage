@@ -639,7 +639,7 @@ func run() int {
 		return 0
 	}
 	if args[0] == "run" {
-		// Before the switch to the environment directory below.
+		// Resolve the guest workdir from the caller before selecting the VM.
 		here, hereErr := os.Getwd()
 		if args, err = followRunDirectory(path, args, here, hereErr, os.Stderr, terminalConfirm(os.Stdin, os.Stderr)); err != nil {
 			return fail(err)
@@ -652,13 +652,19 @@ func run() int {
 		return 0
 	}
 	// Every Cage operation targets this profile's one persistent environment.
+	var runVMDir string
 	switch args[0] {
 	case "up", "login", "shell", "run", "claude", "stop", "doctor", "access", "name":
 		directory := cage.EnvironmentDir(filepath.Dir(path))
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return fail(err)
 		}
-		if err := os.Chdir(directory); err != nil {
+		if args[0] == "run" {
+			runVMDir, err = runEnvironmentDir(directory)
+			if err != nil {
+				return fail(err)
+			}
+		} else if err := os.Chdir(directory); err != nil {
 			return fail(err)
 		}
 	}
@@ -734,7 +740,7 @@ func run() int {
 		return 0
 	}
 	if args[0] == "access" {
-		args = []string{"run", "bash", "-c", `printf 'Editor password: '; sed -n 's/^password: //p' "$HOME/.config/claude-cage/code-server.yaml"; printf 'Browser password: '; cat "$HOME/.config/claude-cage/browser-password"; printf '\n'`}
+		args = []string{"run", "bash", "-c", `d="$HOME/.config/workbench"; test -d "$d" || d="$HOME/.config/claude-cage"; printf 'Editor password: '; sed -n 's/^password: //p' "$d/code-server.yaml"; printf 'Browser password: '; cat "$d/browser-password"; printf '\n'`}
 	}
 	allowed := map[string]bool{"setup": true, "run": true, "shell": true, "claude": true, "stop": true, "list": true, "doctor": true, "info": true, "name": true}
 	if !allowed[args[0]] {
@@ -743,7 +749,7 @@ func run() int {
 	if args[0] == "run" || args[0] == "shell" || args[0] == "claude" {
 		warnClosedNetwork(path, os.Stderr)
 	}
-	return cli.Main(args, cli.Stdio())
+	return cli.MainInVMDir(args, cli.Stdio(), runVMDir)
 }
 
 func containerInstallScript(kind string) (string, error) {

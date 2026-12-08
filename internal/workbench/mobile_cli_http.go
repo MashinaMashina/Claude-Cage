@@ -85,7 +85,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 		http.Error(w, "无法读取会话", 500)
 		return
 	}
-	existing := s.terminals.get(record.TerminalID)
+	existing := s.recordTerminal(record)
 	needsTerminal := existing == nil || !existing.ownsConversation()
 	// A concurrent phone/desktop click may arrive after the job has already
 	// taken the foreground. Do not hand off or relaunch this managed session.

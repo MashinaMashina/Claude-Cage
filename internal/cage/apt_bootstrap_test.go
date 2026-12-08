@@ -9,6 +9,7 @@ import (
 )
 
 func TestAPTBootstrapUpgradeFailureAndRetry(t *testing.T) {
+	skipGuestScriptOnWindows(t)
 	for _, mode := range []string{"current", "upgrade", "download-failure", "stale-candidate", "unconfigured", "no-utils"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
@@ -88,6 +89,7 @@ esac
 }
 
 func TestAPTBootstrapPrefersHTTPSAndFallsBackToHTTP(t *testing.T) {
+	skipGuestScriptOnWindows(t)
 	for _, tc := range []struct {
 		mode, want string
 		ok         bool
@@ -153,6 +155,7 @@ esac
 }
 
 func TestAPTBootstrapFinishesInterruptedPackageInstallation(t *testing.T) {
+	skipGuestScriptOnWindows(t)
 	for _, mode := range []string{"interrupted", "clean", "repair-fails"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()

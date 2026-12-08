@@ -17,6 +17,7 @@ import (
 
 // app is what the commands work with.
 type app struct {
+	vmDir          string // Explicit VM directory for this invocation; empty uses the caller directory.
 	io             IO
 	ui             *ui.UI
 	state          state.Dir

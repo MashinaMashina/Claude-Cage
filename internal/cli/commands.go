@@ -56,7 +56,7 @@ func endedBySignal(parent context.Context) (ctx context.Context, stop func()) {
 // (SIGTERM, SIGHUP) ends the command and still deletes. --scratch: see
 // scratch. tty is whether the command asks for a terminal: see resourceOut.
 func (e *app) inVM(ctx context.Context, opts VMOpts, tty bool, fn session) int {
-	dir, err := vmname.AbsDir("")
+	dir, err := vmname.AbsDir(e.vmDir)
 	if err != nil {
 		fmt.Fprintf(e.io.Stderr, "Error: %v\n", err)
 		return 1

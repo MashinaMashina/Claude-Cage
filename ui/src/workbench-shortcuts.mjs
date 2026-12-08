@@ -1,4 +1,4 @@
-import { isMac as defaultIsMac, primaryModifier } from "./platform.mjs";
+import { isMac as defaultIsMac, primaryModifier, shortcutKey } from "./platform.mjs";
 
 // Decide which global workbench shortcut (if any) owns a keydown event.
 // On macOS, Cmd never collides with Linux terminal or guest Ctrl chords.
@@ -22,7 +22,7 @@ export function resolveWorkbenchShortcut(
   } = {},
 ) {
   if (inEnvironmentDialog || !primaryModifier(event, !isMac)) return null;
-  const key = (event.key || "").toLowerCase();
+  const key = shortcutKey(event);
 
   if (inBrowserDialog) {
     return key === "w" && !event.shiftKey ? { type: "close-modal" } : null;

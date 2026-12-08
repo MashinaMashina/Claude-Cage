@@ -131,3 +131,109 @@ func TestDesktopFileNativeReveal(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopFileOpenResolvesDownloadsAndForcesReveal(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+
+	if err := os.MkdirAll(filepath.Join(s.environmentDir(), "Downloads"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	envDir := s.environmentDir()
+	downloadsDir := filepath.Join(envDir, "Downloads")
+	staged := filepath.Join(downloadsDir, "汇报 PPT #1.pptx")
+	if err := os.WriteFile(staged, []byte("pptx-staged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantStaged, err := filepath.EvalSymlinks(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDownloadsDir, err := filepath.EvalSymlinks(downloadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct path inside environmentDir/Downloads (e.g. older guest without download_id)
+	// resolves cleanly even though environmentDir is not in projectPaths(), and always forces reveal.
+	resolved, matched, err := resolveDownloadDirFilePath(guestPath(staged), envDir)
+	if err != nil || !matched || resolved != wantStaged {
+		t.Fatalf("download dir file resolution failed: resolved=%q matched=%v err=%v", resolved, matched, err)
+	}
+	target, action, err := safeDownloadOpenTarget(resolved)
+	if err != nil || target != wantStaged || action != "reveal" {
+		t.Fatalf("download file must force reveal: target=%q action=%q err=%v", target, action, err)
+	}
+
+	// Opening the Downloads directory itself is allowed and opens the folder.
+	resolved, matched, err = resolveDownloadDirFilePath(guestPath(downloadsDir), envDir)
+	if err != nil || !matched || resolved != wantDownloadsDir {
+		t.Fatalf("downloads dir resolution failed: resolved=%q matched=%v err=%v", resolved, matched, err)
+	}
+	target, action, err = safeDownloadOpenTarget(resolved)
+	if err != nil || target != wantDownloadsDir || action != "open" {
+		t.Fatalf("downloads dir must open folder: target=%q action=%q err=%v", target, action, err)
+	}
+
+	// Traversal and symlinks out of Downloads must be rejected.
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, matched, err := resolveDownloadDirFilePath(guestPath(downloadsDir)+"/../secret.txt", envDir); matched || err != nil {
+		t.Fatalf("traversal unexpectedly matched Downloads: matched=%v err=%v", matched, err)
+	}
+	escapeLink := filepath.Join(downloadsDir, "escape.txt")
+	if err := os.Symlink(outside, escapeLink); err == nil {
+		if got, matched, err := resolveDownloadDirFilePath(guestPath(escapeLink), envDir); !matched || err == nil {
+			t.Fatalf("symlink escaped Downloads: got=%q matched=%v err=%v", got, matched, err)
+		}
+	}
+
+	// A fresh export has no local receipt until a downloads poll or Save As.
+	target, action, err = s.resolveDesktopDownloadOpen(testBrowserFileID, guestPath(staged), false)
+	if err != nil || action != "reveal" || target != wantStaged {
+		t.Fatalf("unpolled download: %q %q %v", target, action, err)
+	}
+
+	// A SavedDownload receipt (e.g. saved via host Save As into user's Downloads folder,
+	// outside both projects and environmentDir) resolves directly to the user's saved file.
+	userDownloads, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedFile := filepath.Join(userDownloads, "季度汇报.pptx")
+	if err := os.WriteFile(savedFile, []byte("pptx-saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rememberDownload(s.profile, SavedDownload{ID: testBrowserFileID, Name: "季度汇报.pptx", Path: savedFile}, false); err != nil {
+		t.Fatal(err)
+	}
+	target, action, err = s.resolveDesktopDownloadOpen(testBrowserFileID, guestPath(staged), false)
+	if err != nil || target != savedFile || action != "reveal" {
+		t.Fatalf("saved download did not resolve to user Save As target: target=%q action=%q err=%v", target, action, err)
+	}
+	// Even directory reveal highlights the saved file while it exists.
+	target, action, err = s.resolveDesktopDownloadOpen(testBrowserFileID, guestPath(downloadsDir), true)
+	if err != nil || target != savedFile || action != "reveal" {
+		t.Fatalf("directory reveal did not highlight saved download: target=%q action=%q err=%v", target, action, err)
+	}
+
+	// If the Save As copy is removed: directory=true opens its parent folder; directory=false falls back to staged copy.
+	if err := os.Remove(savedFile); err != nil {
+		t.Fatal(err)
+	}
+	target, action, err = s.resolveDesktopDownloadOpen(testBrowserFileID, guestPath(downloadsDir), true)
+	if err != nil || target != userDownloads || action != "open" {
+		t.Fatalf("missing saved file with directory=true did not open parent folder: target=%q action=%q err=%v", target, action, err)
+	}
+	target, action, err = s.resolveDesktopDownloadOpen(testBrowserFileID, guestPath(staged), false)
+	if err != nil || target != wantStaged || action != "reveal" {
+		t.Fatalf("missing saved file did not fall back to staged copy: target=%q action=%q err=%v", target, action, err)
+	}
+
+	// Invalid download ID is rejected.
+	if _, _, err := s.resolveDesktopDownloadOpen("../bad", guestPath(staged), false); err == nil {
+		t.Fatal("invalid download_id accepted")
+	}
+}

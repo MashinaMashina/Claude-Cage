@@ -7,19 +7,28 @@ $source = Join-Path $root 'fixture.nsi'
 $setup = Join-Path $root 'fixture.exe'
 $report = Join-Path $root 'options.txt'
 $options = Join-Path $PSScriptRoot '../packaging/windows/CageInstallerOptions.nsh'
+$directoryRules = Join-Path $PSScriptRoot '../packaging/windows/CageInstallerDirectory.nsh'
+$preferred = Join-Path $root 'preferred drive'
+$null = New-Item -ItemType Directory -Path $preferred
 try {
-    # Run the real parser in an installer with no file or registry operations.
+    # Exercise the real parser and default-directory probe only in the fixture.
     @'
 Unicode true
 RequestExecutionLevel user
 SilentInstall silent
 !include "LogicLib.nsh"
 !include "${OPTIONS_FILE}"
+!include "${DIRECTORY_RULES}"
 OutFile "${SETUP}"
 Function .onInit
   StrCpy $DesktopShortcut "1"
   StrCpy $StartMenuShortcuts "1"
   Call ParseCageInstallOptions
+  StrCpy $INSTDIR "fallback"
+  !insertmacro PreferWritableInstallParent "${PREFERRED}\" "${PREFERRED}\Cage"
+  FileOpen $0 "${REPORT}.directory" w
+  FileWrite $0 "$INSTDIR"
+  FileClose $0
   FileOpen $0 "${REPORT}" w
   FileWrite $0 "$CageInstallDirectory|$DesktopShortcut|$StartMenuShortcuts|$UpdateMode|$DiagnosticFile|$CageOptionError"
   FileClose $0
@@ -31,7 +40,7 @@ FunctionEnd
 Section
 SectionEnd
 '@ | Set-Content -LiteralPath $source -Encoding utf8
-    Invoke-BuildTool $compiler @('/V2', '/INPUTCHARSET', 'UTF8', "/DOPTIONS_FILE=$options", "/DSETUP=$setup", "/DREPORT=$report", $source)
+    Invoke-BuildTool $compiler @('/V2', '/INPUTCHARSET', 'UTF8', "/DOPTIONS_FILE=$options", "/DDIRECTORY_RULES=$directoryRules", "/DPREFERRED=$preferred", "/DSETUP=$setup", "/DREPORT=$report", $source)
     function Check-InstallerOptions([string]$Arguments, [int]$Code, [string]$Expected) {
         $process = Start-Process -FilePath $setup -ArgumentList $Arguments -PassThru
         try {
@@ -50,5 +59,18 @@ SectionEnd
     Check-InstallerOptions '/S "/D=D:\Cage Builds\Cage"' 2 '/D= must be the last option'
     Check-InstallerOptions '/S /D=Cage' 2 '/D= must be the last option'
     Check-InstallerOptions '/S /DESKTOPSHORTCUT=00 /D=D:\Cage' 2 'DESKTOPSHORTCUT must be 0 or 1'
-    Write-Host 'Windows installer argument tests passed.'
+    if ((Get-Content -LiteralPath "$report.directory" -Raw) -ne (Join-Path $preferred 'Cage')) { throw 'Writable preferred drive was skipped.' }
+    if (Get-ChildItem -LiteralPath $preferred -Force) { throw 'Default-directory probe left a file or directory behind.' }
+
+    # Deny creation only on this isolated directory, never on the actual drive.
+    $acl = Get-Acl -LiteralPath $preferred
+    $denied = Get-Acl -LiteralPath $preferred
+    $denied.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User, 'CreateFiles,CreateDirectories', 'Deny'))
+    try {
+        Set-Acl -LiteralPath $preferred -AclObject $denied
+        Check-InstallerOptions '/S' 0 '^\\|1\\|1\\|0\\|\\|$'
+        if ((Get-Content -LiteralPath "$report.directory" -Raw) -ne 'fallback') { throw 'Unwritable preferred drive was selected.' }
+    } finally { Set-Acl -LiteralPath $preferred -AclObject $acl }
+    Write-Host 'Windows installer argument and default-directory tests passed.'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }

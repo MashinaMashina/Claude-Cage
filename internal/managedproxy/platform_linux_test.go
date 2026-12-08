@@ -30,12 +30,8 @@ func TestLinuxBundledProxyLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Port = listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
+	mixedPort, releasePort := reserveTestMixedPort(t)
+	s.Port = mixedPort
 	var targetRequests, proxyRequests atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		targetRequests.Add(1)
@@ -88,6 +84,7 @@ func TestLinuxBundledProxyLifecycle(t *testing.T) {
 		}
 		return record
 	}
+	releasePort()
 	if err := Start(ctx, profile, s); err != nil {
 		t.Fatal(err)
 	}
@@ -205,5 +202,10 @@ func TestLinuxCoreStopPinsAndChecksProcessIdentity(t *testing.T) {
 	<-done
 	if err := stopLinuxProcess(record, record.Executable); err != nil {
 		t.Fatal("stopping an exited process should succeed", err)
+	}
+	// #1439: a record left by another install directory whose core has exited
+	// is stale and must not block the start from this one.
+	if err := stopLinuxProcess(record, "/proc/self/exe"); err != nil {
+		t.Fatal("an exited core from another install blocked recovery", err)
 	}
 }

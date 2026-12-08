@@ -119,8 +119,10 @@
 .token-controls-section { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line-subtle); display: grid; gap: 12px; }
 .token-controls-bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; }
 .token-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: start; flex: 1 1 320px; min-width: 0; }
-.token-filters label { display: flex; flex-direction: column; gap: 6px; min-width: 118px; max-width: 100%; font-size: .786rem; color: var(--muted); }
-.token-filters .inline-select-trigger { min-height: 34px; height: 34px; min-width: 118px; max-width: 240px; text-align: start; font-size: .857rem; }
+/* Each filter keeps its width whatever is selected: a longer name would
+   otherwise wrap the row and push the content below down. */
+.token-filters label { display: flex; flex-direction: column; gap: 6px; flex: 1 1 118px; min-width: 0; max-width: 240px; font-size: .786rem; color: var(--muted); }
+.token-filters .inline-select-trigger { min-height: 34px; height: 34px; min-width: 0; width: 100%; max-width: none; text-align: start; font-size: .857rem; }
 .token-breakdown { margin-top: 28px; }
 .token-breakdown table { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: .929rem; font-variant-numeric: tabular-nums; }
 .token-breakdown th, .token-breakdown td { padding: 11px 0; border-bottom: 1px solid var(--line-subtle); text-align: end; vertical-align: middle; }
@@ -140,7 +142,7 @@
 .settings-page .settings-content .token-segments button[aria-pressed="true"],
 .token-segments button[aria-pressed="true"] { background: color-mix(in srgb, var(--chrome) 90%, var(--paper)); color: var(--strong); font-weight: 600; }
 .token-curve-scroll { overflow-x: auto; margin-top: 12px; }
-.token-curve { display: block; width: 100%; min-width: 800px; overflow: visible; }
+.token-curve { display: block; width: 100%; min-width: 680px; overflow: visible; }
 .token-curve text { font-family: inherit; fill: var(--muted); font-size: 15px; }
 .token-grid-line { stroke: var(--line-subtle); stroke-dasharray: 3 4; }
 .token-curve-guide { stroke: color-mix(in srgb, var(--success) 40%, var(--line)); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
@@ -171,8 +173,12 @@
   .token-controls-bar { flex-direction: column; align-items: stretch; }
   .token-refresh { align-self: flex-start; }
   .token-filters { gap: 10px; flex-basis: auto; }
-  .token-filters label { flex: 1 1 118px; min-width: 0; }
-  .token-filters .inline-select-trigger { min-width: 0; width: 100%; max-width: none; }
+  .token-filters label { max-width: none; }
   .token-breakdown th:first-child { width: auto; padding-right: 8px; }
   .token-trend .token-section-heading { align-items: flex-start; }
 }
+/* While loading, hold roughly the height of the loaded totals, calendar and
+   trend (954px and 933px in 1280px and 960px windows, without records), so the
+   account sections below do not jump down when the data arrives. Not while an
+   error is shown. */
+.token-usage:has(> .token-loading):not(:has(> .token-error)) { min-height: 940px; }

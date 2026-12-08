@@ -58,7 +58,7 @@ func (n *node) serveDial(listener net.Listener) error {
 		standardProxy := subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(proxyAuth)) == 1
 		controlClient := r.Method == "CONNECT" && r.Header.Get("Origin") == "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+record.Token)) == 1
 		if !standardProxy && !controlClient {
-			w.Header().Set("Proxy-Authenticate", `Basic realm="Cage Tailscale"`)
+			w.Header().Set("Proxy-Authenticate", `Basic realm="Tailscale"`)
 			http.Error(w, "Proxy authentication required", http.StatusProxyAuthRequired)
 			return
 		}
@@ -121,7 +121,15 @@ func dialDirs() []string {
 		return dirs
 	}
 	if account, err := user.Current(); err == nil && account.HomeDir != "" {
-		if dir := filepath.Join(account.HomeDir, ".config", "cage-tailnet"); dir != dirs[0] {
+		current := filepath.Join(account.HomeDir, ".config", "tailnet")
+		former := filepath.Join(account.HomeDir, ".config", "cage-tailnet")
+		dir := current
+		if _, err := os.Stat(current); os.IsNotExist(err) {
+			if _, err := os.Stat(former); err == nil {
+				dir = former
+			}
+		}
+		if dir != dirs[0] {
 			dirs = append(dirs, dir)
 		}
 	}

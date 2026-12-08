@@ -455,7 +455,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		s.sharedDesktopClipboard(w, r, target.id)
 		return
 	case "input":
-		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-apps/`+target.id+`/input" /usr/local/bin/cage-native-input --relay`)
+		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-apps/`+target.id+`/input" /usr/local/libexec/native-input --relay`)
 		return
 	case "resize":
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)

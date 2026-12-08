@@ -114,7 +114,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 				return claudeGuestSnapshot{LoggedIn: true, Email: "first@example.test"}, nil
 			}
 			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
-				if strings.Contains(command, "cage-claude-account") && strings.Contains(command, "login") {
+				if strings.Contains(command, "claude-account") && strings.Contains(command, "login") {
 					return "exit 0"
 				}
 				return "exit 1"
@@ -272,7 +272,7 @@ func TestHostCLIOfficialExecutable(t *testing.T) {
 		Name: "Sarah", Email: "sarah@example.test", Organization: "example", Source: "managed", Status: "ready"}
 	helper := "#!/bin/sh\n" +
 		"test \"$1\" = native && test \"$2\" = " + sarah.guestID() +
-		" && test \"$CAGE_CLAUDE_SUBJECT\" = " + claudeIdentityHash(sarah.Email, sarah.Organization) + " || exit 42\n" +
+		" && test \"$ACCOUNT_SUBJECT\" = " + claudeIdentityHash(sarah.Email, sarah.Organization) + " || exit 42\n" +
 		"shift 2\nexec claude \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "fixture-account"), []byte(helper), 0700); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestHostCLIOfficialExecutable(t *testing.T) {
 	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "config"),
 		"ANTHROPIC_API_KEY=sk-ant-local-fixture", "ANTHROPIC_BASE_URL=" + model.URL, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1",
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost", "LANG=en_US.UTF-8"}, func(command string) string {
-		return strings.ReplaceAll(command, "/usr/local/bin/cage-claude-account", "fixture-account")
+		return strings.ReplaceAll(command, "/usr/local/libexec/claude-account", "fixture-account")
 	})
 	call := func(stdin string, args ...string) string {
 		t.Helper()
@@ -376,7 +376,7 @@ func TestHostCLIOfficialExecutable(t *testing.T) {
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{other, sarah}}); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := s.cliDefaultAccount(project); err != nil || next.ID != other.ID {
+	if next, err := s.cliDefaultAccount(context.Background(), project); err != nil || next.ID != other.ID {
 		t.Fatalf("single-use account changed the project's automatic selection: %+v, %v", next, err)
 	}
 	s.account.lock()

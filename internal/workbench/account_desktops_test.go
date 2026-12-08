@@ -404,8 +404,8 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(logged), "stop cage-claude-desktop.service") || !strings.Contains(string(logged), "reset-failed cage-claude-desktop.service") {
-		t.Fatalf("expected cage-claude-desktop.service stop and reset-failed, got:\n%s", logged)
+	if !strings.Contains(string(logged), "stop desktop-session.service") || !strings.Contains(string(logged), "reset-failed desktop-session.service") {
+		t.Fatalf("expected desktop-session.service stop and reset-failed, got:\n%s", logged)
 	}
 }
 
@@ -418,14 +418,14 @@ func TestLinuxAccountDesktopScriptWiresPortalAndIsolatedInput(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"/usr/local/bin/cage-desktop-files --open",
-		"/usr/local/bin/cage-desktop-files &",
+		"/usr/local/libexec/desktop-files --open",
+		"/usr/local/libexec/desktop-files &",
 		"export GTK_USE_PORTAL=1",
 		"--xdg-portal-required-version=3",
-		"/usr/local/bin/cage-input-session",
+		"/usr/local/libexec/input-session",
 		"--property=PrivateTmp=yes",
-		"--property=EnvironmentFile=-/etc/claude-cage/environment",
-		// Not TZ= or CAGE_LANGUAGE= on the unit: the environment file's
+		"--property=EnvironmentFile=-/etc/workbench/environment",
+		// Not TZ= or BROWSER_LANG= on the unit: the environment file's
 		// values would win over them.
 		"--property=Environment=account_tz=${CAGE_ACCOUNT_TZ}",
 		"--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}",
@@ -433,14 +433,14 @@ func TestLinuxAccountDesktopScriptWiresPortalAndIsolatedInput(t *testing.T) {
 		"client_runtime=(/usr/bin/python3 -I /usr/local/bin/client_runtime.py)",
 		`${client_runtime[@]+"${client_runtime[@]}"} claude-desktop`,
 		"browser-language",
-		"unset CAGE_LANGUAGE",
+		"unset browser_lang",
 		"dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_RUNTIME_DIR TZ LANG LC_ALL",
 		`--lang=${desktop_lang}`,
 		// The viewer's density reaches the instance through its settings manager.
 		`printf '%s\n' "$!" > "$XDG_RUNTIME_DIR/xsettings.pid"`,
 		`"$XDG_RUNTIME_DIR/base-display-scale"`,
 		`"$XDG_RUNTIME_DIR/xsettings.fixed"`,
-		`/usr/local/bin/cage-display-governor &`,
+		`/usr/local/libexec/display-governor &`,
 		`Gtk/EnableAnimations 0`,
 	} {
 		if !strings.Contains(linuxAccountDesktop, want) {
@@ -505,5 +505,116 @@ func TestAccountRegionOverridesFollowNodeLocationAndPreferences(t *testing.T) {
 	tz, lang = accountRegionOverrides(profile, nodeID, Preferences{AutoTimezone: true, AutoLanguage: true})
 	if tz != "" || lang != "en-US" {
 		t.Fatalf("Local timezone must be rejected: (%q, %q)", tz, lang)
+	}
+}
+
+func TestHostCanRestoreRetiredDefaultForPhone(t *testing.T) {
+	const endpoint = "/api/desktop-instances/restore-default"
+	for _, merged := range []bool{false, true} {
+		s := testServer(t)
+		id := strings.Repeat("a", 24)
+		list := claudeAccountList{DefaultDesktopRemoved: !merged, Accounts: []claudeAccount{{ID: id, Number: 2, Label: "work", Email: "work@example.org", Organization: "work", DesktopInstanceID: id}}}
+		if merged {
+			list.DesktopRedirects = map[string]string{"default": id}
+		}
+		if err := s.saveClaudeAccounts(list); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(filepath.Join(s.instanceDir(), "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		if s.hasDefaultDesktop() {
+			t.Fatal("retired default should not be reachable on phone")
+		}
+		calls := 0
+		s.desktopAction = func(_ context.Context, instance string, _ claudeAccount, action string) error {
+			calls++
+			if instance != "default" || action != "restore-default" {
+				t.Fatalf("unexpected operation %s %s", instance, action)
+			}
+			if calls == 1 {
+				return errors.New("archive failed")
+			}
+			return nil
+		}
+		call := func() int { return configImportRequest(s, "POST", endpoint, `{"confirm":true}`, true).Code }
+		if configImportRequest(s, "POST", endpoint, `{"confirm":true}`, false).Code != http.StatusForbidden || configImportRequest(s, "POST", endpoint, `{}`, true).Code != http.StatusBadRequest || calls != 0 {
+			t.Fatal("restore must require the host window and explicit confirmation")
+		}
+		if call() != 502 || s.hasDefaultDesktop() {
+			t.Fatal("failed archive must keep default retired")
+		}
+		if code := call(); code != 200 || !s.hasDefaultDesktop() {
+			t.Fatalf("default not restored: HTTP %d", code)
+		}
+		restored, err := s.loadClaudeAccounts()
+		if err != nil || restored.desktopOwner(id) == nil || restored.desktopOwner("default") != nil {
+			t.Fatal("restore changed independent account ownership", err)
+		}
+		login := claudeGuestSnapshot{LoggedIn: true, Email: "work@example.org", Organization: "work"}
+		changed, destination, restart := restored.bindDesktop("default", login)
+		if !changed || destination != "default" || !restart || restored.RestoredDefault.AccountID != id || restored.desktopOwner(id) == nil {
+			t.Fatal("original login must keep both displays and apply its account scope to the default")
+		}
+		if err := s.saveClaudeAccounts(restored); err != nil {
+			t.Fatal(err)
+		}
+		observed := map[string]desktopObservation{"default": {Running: true, Identity: &login}}
+		if err := s.reconcileDesktops(context.Background(), observed); err != nil || !s.hasDefaultDesktop() || !observed["default"].Running {
+			t.Fatal("repeated login observation retired the restored phone display", err)
+		}
+		scope, err := s.defaultDesktopScope(context.Background())
+		if err != nil || !strings.Contains(scope, id+" shared "+id) {
+			t.Fatal("restored display did not retain the account Code profile", scope, err)
+		}
+		if call() != 200 || calls != 2 {
+			t.Fatal("retry repeated guest archive")
+		}
+	}
+}
+
+func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("guest script runs on Linux")
+	}
+	home := t.TempDir()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\n[ \"$*\" = 'systemctl stop desktop-session.service' ]\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	moved := []string{".config/Claude/file", ".cache/Claude/file", ".local/share/Claude/file"}
+	kept := []string{".claude/history", ".local/share/keyrings/key", ".local/share/desktop-profiles/account/data/file"}
+	for _, name := range append(append([]string{}, moved...), kept...) {
+		f := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", linuxAccountDesktop, "--", "default", "default", "stop", "legacy", "restore-default")
+	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	archives, err := filepath.Glob(filepath.Join(home, ".local/share/workbench/desktop-archives/default-*"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("archives %v, %v", archives, err)
+	}
+	for _, name := range moved {
+		if _, err := os.Lstat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			t.Fatalf("old path still present: %s", name)
+		}
+		data, err := os.ReadFile(filepath.Join(archives[0], name))
+		if err != nil || string(data) != name {
+			t.Fatalf("archive lost %s: %v", name, err)
+		}
+	}
+	for _, name := range kept {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil || string(data) != name {
+			t.Fatalf("protected path changed: %s: %v", name, err)
+		}
 	}
 }

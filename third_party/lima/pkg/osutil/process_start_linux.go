@@ -1,4 +1,7 @@
-package cage
+// SPDX-FileCopyrightText: 2026 Claude Cage contributors
+// SPDX-License-Identifier: MIT
+
+package osutil
 
 import (
 	"bytes"
@@ -9,7 +12,8 @@ import (
 
 // Linux start times are clock ticks since boot, so the boot ID keeps a PID
 // reused after a reboot from matching a record from the previous boot.
-func processStartToken(pid int) string {
+// ProcessStartToken identifies the process currently using pid across PID reuse.
+func ProcessStartToken(pid int) string {
 	if pid <= 0 {
 		return ""
 	}

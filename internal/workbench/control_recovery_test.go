@@ -40,6 +40,9 @@ func TestDesktopRecoversStaleRecordOnReusedPort(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer unlockController(lock)
+				if c, err := connectController(profile); c != nil || err == nil || errors.Is(err, errControllerUnavailable) {
+					t.Fatalf("an unchanged unauthenticated owner was accepted or queued for retry: %v", err)
+				}
 			}
 			started := errors.New("replacement started")
 			_, err = desktopLaunch(profile, false, DesktopOptions{}, func() error { return started })
@@ -283,4 +286,55 @@ func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// The next controller can publish its record after the desktop has opened
+// the previous one but before the in-flight launch request gets its reply.
+func TestControllerRecordReplacedDuringLaunch(t *testing.T) {
+	s := testServer(t)
+	profile := s.profile
+	lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := lockController(lock); err != nil {
+		t.Fatal(err)
+	}
+	defer unlockController(lock)
+
+	s.identity = ControllerIdentity{PID: os.Getpid(), Protocol: controlProtocol}
+	next := controlFile{PID: os.Getpid(), Token: s.token, Controller: s.identity}
+	handler := s.handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := writePrivate(filepath.Join(profile, "control.json"), next); err != nil {
+			t.Error(err)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	next.Port = server.Listener.Addr().(*net.TCPAddr).Port
+	s.origin = "http://localhost:" + strconv.Itoa(next.Port)
+	old := next
+	old.Token = strings.Repeat("c", 64)
+	if err := writePrivate(filepath.Join(profile, "control.json"), old); err != nil {
+		t.Fatal(err)
+	}
+	c, err := connectController(profile)
+	if c != nil {
+		c.close()
+		t.Fatal("launch was not authenticated")
+	}
+	if !errors.Is(err, errControllerUnavailable) {
+		t.Fatalf("changed record should be retried: %v", err)
+	}
+	c, err = connectController(profile)
+	if err != nil {
+		t.Fatalf("new private record did not authenticate: %v", err)
+	}
+	defer c.close()
+	if c.record.Token != next.Token || c.launch.Controller != next.Controller {
+		t.Fatal("did not authenticate the replacement controller")
+	}
+
 }

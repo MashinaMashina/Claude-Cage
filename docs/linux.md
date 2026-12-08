@@ -12,7 +12,7 @@ Ubuntu 22.04 的桌面包采用兼容该系统的构建基线，已在隔离容�
 
 在其他 x86_64 发行版上从源码构建时，`scripts/build-linux.sh` 需要 GTK 3、json-glib、WebKitGTK 4.1（2.40 或更新）的开发文件以及 Go、Node.js、uv，产物位于 `_output/linux-amd64/app`；`scripts/package-linux.sh` 只生成 `.deb`。运行本机环境还需要 QEMU（`qemu-system-x86_64`、`qemu-img`）、OVMF 固件、OpenSSH 客户端、iproute2、systemd 用户会话与 D-Bus 用户会话，包名按发行版自行对应。
 
-Linux ARM64 服务器可以按[部署说明](../deploy/cloud/README.md)用 `deploy/cloud/build-guest.sh` 在本机原生构建云端工作镜像；桌面端的一键部署仍只面向 x86_64 服务器。
+Linux ARM64 服务器可以按[部署说明](../deploy/cloud/README.md)原生构建云端工作镜像，也可以用随附 ARM64 部署包的桌面客户端进行首次部署。默认桌面构建随附的云端部署包仍为 amd64。
 
 ## 安装前准备
 
@@ -31,6 +31,8 @@ test -r /dev/kvm && test -w /dev/kvm
 ```sh
 sudo usermod -aG kvm "$USER"
 ```
+
+本机 Debian 13 环境以 UEFI 启动，还需要当前用户可读取的 x86_64 UEFI 固件（OVMF）。Debian/Ubuntu 用 `sudo apt install ovmf` 安装，固件位于 `/usr/share/OVMF/`。其他发行版安装对应的 OVMF（edk2）固件包。用 `QEMU_SYSTEM_X86_64` 指定自行构建的 QEMU 时，也可以使用其安装前缀下的 `share/qemu/edk2-x86_64-code.fd` 或 `~/.local/share/qemu/edk2-x86_64-code.fd`。`cage agent host.inspect` 与启动时随附的 Lima 按同一顺序查找固件，只接受能实际读取的非空文件；QEMU 与 KVM 都可用而没有可读取的固件时，`hostCheckPassed` 为 `false`，`detail` 给出安装方法。只连接 SSH 远程主机时不需要本机 QEMU、KVM 或 OVMF。
 
 Cage 日常以普通用户运行。不要用 `sudo cage-desktop` 启动工作台。
 
@@ -86,7 +88,9 @@ sudo apt remove claude-cage
 
   然后运行 `sudo apparmor_parser -r /etc/apparmor.d/claude-cage` 并重新打开 Cage。不建议用 `kernel.apparmor_restrict_unprivileged_userns=0` 放开整台机器的限制。背景见 [Ubuntu 24.04 发行说明](https://documentation.ubuntu.com/release-notes/24.04/)。
 - 提示 KVM 不可用：按安装前准备检查设备和权限。普通阿里云实例未必提供嵌套虚拟化。
+- 提示没有可读取的 UEFI 固件（OVMF）或 `could not find readable firmware`：Debian/Ubuntu 运行 `sudo apt install ovmf`；已安装时用 `ls -l /usr/share/OVMF/` 确认文件存在、非空且当前用户可读。
 - 提示找不到物理网卡：内置代理需要可识别的主机网络接口。Docker 容器的 veth、VPN 隧道和桥接接口不作为物理出口；桌面主机与容器测试的网络条件不同。
 - 能打开工作台但无法联网：在 Cage 内确认已选择代理节点并查看网络检查。主机浏览器能联网不能证明 Cage 代理已可用。
+- Claude Desktop 画面或字体发糊：先在“设置 → 通用”确认已关闭“优先流畅”，并确认环境工具已更新（需包含 `xsettingsd`）。在 X11 下通过 `Xft.dpi` 调整的 125% / 150% 缩放会自动同步到客机并保持 1:1 像素渲染；若使用 **Wayland 分数缩放（125% / 150% / 175%）**，由于当前 Linux 客户端基于 GTK 3 与 WebKit2GTK 4.1，不支持 `wp_fractional_scale_v1`，窗口会经合成器二次缩放而整体偏软——可暂时改用整数缩放（100% / 200%）或通过支持 Wayland 分数缩放的本机浏览器访问工作台。
 
 反馈时提供发行版、CPU 架构、Cage 版本、桌面环境以及失败步骤和错误原文。避免附带代理密码、订阅链接、账户文件和带会话信息的地址。

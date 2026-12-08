@@ -3,9 +3,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # The release and every checksum are pinned in packaging/proxy-core.json.
 directory="$PWD/_output/linux-deps"
+arch=amd64
+case "$#:${1:-}:${2:-}" in
+  0::|2:--arch:amd64) ;;
+  2:--arch:arm64) arch=arm64; directory="$directory/arm64" ;;
+  *) echo "Usage: $0 [--arch amd64|arm64]" >&2; exit 2 ;;
+esac
 mkdir -p "$directory"
 version=$(node scripts/proxy-core.mjs get version)
-pinned_asset=$(node scripts/proxy-core.mjs get asset linux-amd64)
+pinned_asset=$(node scripts/proxy-core.mjs get asset "linux-$arch")
 pinned_source=$(node scripts/proxy-core.mjs get source)
 IFS=$'\t' read -r asset asset_url checksum <<< "$pinned_asset"
 IFS=$'\t' read -r source_file source_url source_checksum <<< "$pinned_source"

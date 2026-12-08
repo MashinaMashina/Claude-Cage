@@ -56,6 +56,15 @@ reality-config: {dest: REALITY_DEST, private-key: ` + protocolRealityPrivate + `
 		node: "vless://" + protocolUUID + "@" + protocolHost + ":PORT?type=tcp&security=reality&flow=xtls-rprx-vision&fp=chrome&sni=" + protocolHost + "&pbk=" + protocolRealityPublic + "&sid=" + protocolRealityShortID + "#vless-reality-vision",
 	},
 	{
+		// No client-fingerprint, as Shadowrocket and Surge export it: #1260.
+		name: "vless-reality-no-fingerprint",
+		listener: `type: vless
+users: [{username: u, uuid: ` + protocolUUID + `, flow: xtls-rprx-vision}]
+reality-config: {dest: REALITY_DEST, private-key: ` + protocolRealityPrivate + `, short-id: ["` + protocolRealityShortID + `"], server-names: [` + protocolHost + `]}`,
+		node: `proxies:
+  - {name: vless-reality-no-fingerprint, type: vless, server: ` + protocolHost + `, port: PORT, uuid: ` + protocolUUID + `, tls: true, servername: ` + protocolHost + `, network: tcp, flow: xtls-rprx-vision, reality-opts: {public-key: ` + protocolRealityPublic + `, short-id: "` + protocolRealityShortID + `"}}`,
+	},
+	{
 		name: "vless-ws-tls",
 		listener: `type: vless
 users: [{username: u, uuid: ` + protocolUUID + `}]
@@ -147,11 +156,7 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 	var reservations []func()
 	listeners := []map[string]any{}
 	for _, c := range protocolCases {
-		port, release, err := reserveMixedPort()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(release)
+		port, release := reserveTestMixedPort(t)
 		reservations = append(reservations, release)
 		ports[c.name] = port
 		listener := map[string]any{}

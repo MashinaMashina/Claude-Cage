@@ -1,3 +1,4 @@
+import { DNSPreset, DNSCheckResult } from "./dns-preset";
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, LoaderCircle, ShieldCheck } from "lucide-react";
 import { api } from "./api";
@@ -6,7 +7,6 @@ import { useTranslation } from "./interface-language.mjs";
 import {
   buildSettingsPayload,
   dnsDraftEqual,
-  dnsEndpointStatusText,
   dnsHostSummary,
 } from "./initialization-dns-state.mjs";
 
@@ -171,6 +171,7 @@ export function InitializationDNS({
                 placeholder="https://1.1.1.1/dns-query"
               />
             </label>
+            <DNSPreset draft={draft} update={updateField} disabled={disabled} />
             <label>
               {tr("备用加密 DNS（每行一个，最多 4 个）")}
               <textarea
@@ -182,6 +183,7 @@ export function InitializationDNS({
                 placeholder="https://…/dns-query"
               />
             </label>
+            <DNSPreset fallback draft={draft} update={updateField} disabled={disabled} />
             <label className="initialization-dns-switch">
               <span>{tr("以上端点都不可用时改用 Google 公共 DNS（8.8.8.8）")}</span>
               <input
@@ -225,22 +227,7 @@ export function InitializationDNS({
           </div>
         )}
 
-        {result && (
-          <div className="initialization-dns-results" role="status">
-            <p className="field-help">{tr("经所选节点解析 {0}", result.target)}</p>
-            {result.node_failure && <p className="initialization-notice" role="alert"><SafetyMessage message={result.node_failure} /></p>}
-            <ul>
-              {(result.endpoints || []).map((endpoint, idx) => (
-                <li key={`${endpoint.host}-${endpoint.role}-${idx}`} data-status={endpoint.status}>
-                  <code>{endpoint.host}</code>
-                  <span className={`initialization-dns-status initialization-dns-status--${endpoint.status}`}>
-                    {dnsEndpointStatusText(endpoint, tr)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <DNSCheckResult result={result} />
 
         {notice && <p className="initialization-dns-notice" role="status">{notice}</p>}
         {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}

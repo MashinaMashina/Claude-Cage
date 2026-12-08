@@ -37,6 +37,37 @@ internal static class UpdateInstaller
         }
     }
 
+    private static string PowerShell => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+
+    // installation-files.ps1, which NSIS and recovery both run, needs .NET calls
+    // and Add-Type. A WDAC or AppLocker policy that locks PowerShell to
+    // ConstrainedLanguage stops it before it runs. Check before the environment stops.
+    internal static async Task RequireFullLanguagePowerShell(CancellationToken cancellation)
+    {
+        using var process = new Process { StartInfo = Backend.StartInfo(PowerShell, "-NoProfile", "-NonInteractive", "-Command", "$ExecutionContext.SessionState.LanguageMode") };
+        if (!process.Start()) throw new IOException("无法启动 Windows PowerShell");
+        using var abort = cancellation.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
+        var errors = Backend.Drain(process.StandardError, cancellation);
+        var mode = await Backend.ReadLimited(process.StandardOutput, 4096, cancellation);
+        await process.WaitForExitAsync(cancellation);
+        await errors;
+        if (process.ExitCode == 0 && mode.Trim() != "FullLanguage")
+            throw new IOException("系统的 WDAC 或 AppLocker 策略把 Windows PowerShell 限制为受限语言模式（ConstrainedLanguage），无法安装更新，原应用已保留。请联系设备管理员调整策略后重试。");
+    }
+
+    internal static async Task RecoverPendingTransaction(string target, CancellationToken cancellation)
+    {
+        var receipt = target + ".cage-installation.json";
+        if (!File.Exists(receipt)) return;
+        using var update = new Mutex(false, TransactionMutex(target), out var ownsUpdate);
+        if (!ownsUpdate) throw new IOException("另一个更新正在进行，请稍后重试");
+        using var install = new Mutex(false, InstallationMutex, out var ownsInstall);
+        if (!ownsInstall) throw new IOException("另一个安装或卸载正在进行，请稍后重试");
+        if (File.Exists(receipt))
+            await PreserveFiles("recover-rollback", "", target, receipt, cancellation: cancellation);
+        UpdateRecovery.EnsureNoPendingTransaction(target);
+    }
+
     public static void VerifyArchive(string path, string hash, string version, string publisher)
     {
         UpdatePolicy.DownloadPath(path, AppUpdater.Root); UpdatePolicy.PlainPath(path);
@@ -301,7 +332,7 @@ internal static class UpdateInstaller
         throw new IOException(message);
     }
 
-    private static async Task PreserveFiles(string operation, string source, string target, string receipt, string? backupPath = null)
+    private static async Task PreserveFiles(string operation, string source, string target, string receipt, string? backupPath = null, CancellationToken cancellation = default)
     {
         var directory = receipt + ".helper-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(directory);
@@ -314,19 +345,21 @@ internal static class UpdateInstaller
             await using (var resource = typeof(UpdateInstaller).Assembly.GetManifestResourceStream("Cage.VerifiedFileDeletion.cs")
                 ?? throw new IOException("缺少安装文件校验组件"))
             await using (var output = File.Create(Path.Combine(directory, "verified-file-deletion.cs"))) { await resource.CopyToAsync(output); }
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-            var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(TimeSpan.FromMinutes(10));
             var arguments = new List<string> { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                 "-Operation", operation, "-Source", source, "-Target", target, "-Receipt", receipt, "-LegacyTarget", "-KeepInPlace", "CageData" };
             if (backupPath != null) { arguments.Add("-Backup"); arguments.Add(backupPath); }
-            using var process = new Process { StartInfo = Backend.StartInfo(executable, arguments.ToArray()) };
+            using var process = new Process { StartInfo = Backend.StartInfo(PowerShell, arguments.ToArray()) };
             if (!process.Start()) throw new IOException("无法启动安装文件保留组件");
             using var abort = deadline.Token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
             var outputText = Backend.ReadLimited(process.StandardOutput, 65536, deadline.Token);
             var errorText = Backend.ReadLimited(process.StandardError, 65536, deadline.Token);
-            await process.WaitForExitAsync(deadline.Token);
+            // Cancellation kills the helper. Keep the transaction locks until it exits.
+            await process.WaitForExitAsync();
             await outputText;
             var error = await errorText;
+            deadline.Token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) throw new IOException("安装文件保留未完成：" + error.Trim());
         }
         finally

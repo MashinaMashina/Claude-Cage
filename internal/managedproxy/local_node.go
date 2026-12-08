@@ -103,6 +103,11 @@ func (s Store) BlockedNodes() map[string]string {
 	dependents := map[string][]string{}
 	var queue []string
 	for _, src := range s.Sources {
+		for id, relay := range src.Relays {
+			for _, member := range relay.NodeIDs {
+				dependents[member] = append(dependents[member], id)
+			}
+		}
 		for _, n := range src.Nodes {
 			server, _ := n.Config["server"].(string)
 			if local.contains(server) {

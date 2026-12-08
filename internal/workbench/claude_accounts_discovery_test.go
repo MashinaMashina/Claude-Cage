@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -285,8 +286,15 @@ func TestClaudeDuplicateLoginRecoversOriginalManagedProfile(t *testing.T) {
 				restored = true
 				return reading, nil
 			}
+			if err := s.refreshClaudeAccount(ctx, login.ID); err != nil {
+				t.Fatal(err)
+			}
+			notice := s.claudeAccounts.loginNotice
 			if err := s.confirmClaudeLogin(ctx, login.ID); err != nil {
 				t.Fatal(err)
+			}
+			if notice == "" || s.claudeAccounts.loginNotice != notice {
+				t.Fatal("terminal completion replaced the recovery result", s.claudeAccounts.loginNotice)
 			}
 			got, err := s.loadClaudeAccounts()
 			if err != nil || len(got.Accounts) != 1 || got.PendingLogin != "" || !restored {
@@ -530,4 +538,92 @@ func TestClaudeIndependentLoginKeepsDefaultIdentityAndMakesBothAccountsAvailable
 	if err != nil || again.GuestID != independent {
 		t.Fatal(again, err)
 	}
+}
+
+func TestExistingAccountLoginReportsCurrentAttempt(t *testing.T) {
+	s := testServer(t)
+	account := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Email: "a@example.org", Status: "signed_out", CodeUnlinked: true}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{account}}); err != nil {
+		t.Fatal(err)
+	}
+	s.claudeAccounts.loginNotice = "本次登录未完成，没有添加账号"
+	if _, err := s.selectClaudeAccount(account.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if notice := s.claudeAccounts.loginNotice; notice != "" {
+		t.Fatalf("new login inherited the earlier result: %s", notice)
+	}
+	probeErr := &accountProbeError{message: "读取账号状态超时，请确认环境已启动并检查 Claude Code", cause: context.DeadlineExceeded}
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) { return claudeGuestSnapshot{}, probeErr }
+	if err := s.confirmClaudeLogin(context.Background(), account.ID); !errors.Is(err, probeErr) || s.claudeAccounts.loginNotice != probeErr.Error() {
+		t.Fatalf("panel did not report the confirmation error: %q, %v", s.claudeAccounts.loginNotice, err)
+	}
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) { return claudeGuestSnapshot{}, nil }
+	if err := s.confirmClaudeLogin(context.Background(), account.ID); err != nil || s.claudeAccounts.loginNotice != "本次登录未完成。" {
+		t.Fatalf("unconfirmed identity left an obsolete result: %q, %v", s.claudeAccounts.loginNotice, err)
+	}
+}
+
+func TestOlderClaudeLoginErrorPreservesNewLoginNotice(t *testing.T) {
+	s := testServer(t)
+	a, b := strings.Repeat("a", 24), strings.Repeat("b", 24)
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{{ID: a, Source: "managed"}, {ID: b, Source: "managed"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.selectClaudeAccount(a, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		close(started)
+		<-release
+		return claudeGuestSnapshot{}, context.DeadlineExceeded
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.confirmClaudeLogin(t.Context(), a) }()
+	<-started
+	_, err := s.selectClaudeAccount(b, true, "")
+	close(release)
+	if oldErr := <-done; oldErr == nil || err != nil || s.claudeAccounts.loginNotice != "" {
+		t.Fatalf("previous login replaced current result: %q (%v, %v)", s.claudeAccounts.loginNotice, err, oldErr)
+	}
+}
+
+func TestClaudeLoginConfirmationFollowsDraftArchivedByPanelPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := testServer(t)
+		account := claudeAccount{ID: strings.Repeat("b", 24), Source: "managed", Email: "desktop@example.org", CodeUnlinked: true}
+		if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{account}}); err != nil {
+			t.Fatal(err)
+		}
+		draft, err := s.selectClaudeAccount("", true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, release := make(chan struct{}), make(chan struct{})
+		var probes int
+		s.claudeAccounts.probe = func(_ context.Context, guest string) (claudeGuestSnapshot, error) {
+			if guest != draft.GuestID {
+				t.Errorf("probed a different login directory: %s", guest)
+			}
+			probes++
+			if probes == 1 {
+				close(started)
+				<-release
+			}
+			return claudeGuestSnapshot{LoggedIn: true, Email: account.Email}, nil
+		}
+		poll, confirmation := make(chan error, 1), make(chan error, 1)
+		go func() { poll <- s.refreshClaudeAccount(t.Context(), draft.ID) }()
+		<-started
+		go func() { confirmation <- s.confirmClaudeLogin(t.Context(), draft.ID) }()
+		synctest.Wait()
+		close(release)
+		if err := <-poll; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-confirmation; err != nil || probes != 2 {
+			t.Fatalf("final check after draft was bound to existing account: probes=%d, err=%v", probes, err)
+		}
+	})
 }

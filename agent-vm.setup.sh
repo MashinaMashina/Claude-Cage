@@ -493,9 +493,11 @@ code_server_schemas() {
       seen[$u]=1
       n=$((n + 1))
       urls[$n]="$u"
-      # Fetched where json.schemastore.org redirects to, stored under the URL
-      # the editor asks for.
-      fetch+=(-o "$dir/$n.json" "${u/#https:\/\/json.schemastore.org\//https://www.schemastore.org/}")
+      # Fetched where json.schemastore.org, and json-schema.org's plain HTTP
+      # (the draft-07 meta-schema), redirect to, stored under the URL the
+      # editor asks for.
+      f="${u/#https:\/\/json.schemastore.org\//https://www.schemastore.org/}"
+      fetch+=(-o "$dir/$n.json" "${f/#http:\/\/json-schema.org\//https://json-schema.org/}")
     done
     # Each file checked below: one failed download fails curl as a whole.
     [[ ${#fetch[@]} -eq 0 ]] || curl -fsSL --max-time 30 --parallel --parallel-max 8 "${fetch[@]}" </dev/null || true

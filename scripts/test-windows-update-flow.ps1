@@ -148,6 +148,17 @@ try {
                 'credentials/private.txt' = 'existing-login'; 'config.json' = 'existing-config'
             }
             foreach ($entry in $personal.GetEnumerator()) { Write-Text (Join-Path $profile $entry.Key) $entry.Value }
+            if ($mode -eq 'success') {
+                # A historical installer removed its stage after a failed rollback
+                # finalization. The installed updater must recover before handoff.
+                $staleStage = Join-Path $scenario 'cancelled-upgrade'
+                Copy-Item -LiteralPath $target -Destination $staleStage -Recurse
+                $staleReceipt = $target + '.cage-installation.json'
+                $fileHelper = Join-Path $repository 'packaging/windows/installation-files.ps1'
+                Run-Tool 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',$fileHelper,'-Operation','prepare','-Source',$target,'-Target',$staleStage,'-Backup',(Join-Path $scenario 'unused-backup'),'-Receipt',$staleReceipt,'-KeepInPlace','CageData')
+                $staleHash = (Get-FileHash -LiteralPath $staleReceipt).Hash
+                Remove-Item -LiteralPath $staleStage -Recurse -Force
+            }
             Write-Text (Join-Path $target 'my-project/work.txt') 'original project'
             Write-Text (Join-Path $target 'CageData/state/persistent.img') 'existing-disk'
             Write-Text (Join-Path $scenario 'outside-project/file.txt') 'outside-project'
@@ -200,6 +211,10 @@ try {
                 if ($helper) { Check ($helper.ExitCode -eq $finished.exit) "The helper process exit ($($helper.ExitCode)) disagreed with the transaction result ($($finished.exit))." }
             }
             if ($success) {
+                if ($mode -eq 'success') {
+                    $archived = @(Get-ChildItem -LiteralPath $scenario -Filter 'installed application.cage-installation.json.*.bak')
+                    Check ($archived.Count -eq 1 -and (Get-FileHash -LiteralPath $archived[0].FullName).Hash -eq $staleHash) 'Automatic update failed to archive the original stranded receipt.'
+                }
                 $null = Wait-File (Join-Path $profile 'active.json')
                 if ($mode -eq 'cli-success') {
                     $handoff = Wait-File (Join-Path $profile 'cli-handoff.json')

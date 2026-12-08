@@ -8,6 +8,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 func TestExecutionFailureNamesWindowsHypervisorPreflight(t *testing.T) {
@@ -58,6 +59,21 @@ func TestExecutionFailureNamesUnmountablePath(t *testing.T) {
 	message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
 	if !strings.Contains(message, "含有空格") || strings.Contains(message, "可识别") {
 		t.Fatalf("%q", message)
+	}
+}
+
+func TestDirectoryProbeFailureOffersRetry(t *testing.T) {
+	output := "Error: could not verify directory access in VM 'proj': guest probe exited with status 255. Check the guest connection and retry."
+	message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
+	if !strings.Contains(message, "目录访问状态") || !strings.Contains(message, "重试") {
+		t.Fatal(message)
+	}
+}
+
+func TestPendingStartupOffersWait(t *testing.T) {
+	message := executionFailure("启动环境", errors.New("exit status 1"), vm.ErrStartPending.Error()).Error()
+	if !strings.Contains(message, "启动状态待确认") || !strings.Contains(message, "已有进程") {
+		t.Fatal(message)
 	}
 }
 

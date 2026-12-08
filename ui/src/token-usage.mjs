@@ -77,8 +77,8 @@ export function usageSeries(calendar, days, metric, mode, today) {
   }
   return buckets;
 }
-export function compactTokens(value) {
-  return new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+export function compactTokens(value, locale = "zh-CN") {
+  return new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 export function heatLevel(value, max) {
   if (value === null) return -1;

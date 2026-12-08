@@ -55,7 +55,7 @@ func TestNativeCloudShareGrantAndRevocation(t *testing.T) {
 			rw.Flush()
 			peers <- conn
 		case http.MethodGet:
-			path := "/run/cage-client-projects/" + id
+			path := "/run/client-projects/" + id
 			if lie.Load() {
 				path = root
 			}

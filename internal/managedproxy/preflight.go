@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -60,23 +61,65 @@ func preflightSocketPath(profile string) (sockPath, cleanupDir string, err error
 // Mihomo's mixed listener binds both TCP and UDP to the same loopback port.
 // Hold both reservations until the caller is about to start the core.
 func reserveMixedPort() (int, func(), error) {
-	var lastErr error
-	for range 16 {
-		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			return 0, nil, err
-		}
-		udp, err := net.ListenPacket("udp4", tcp.Addr().String())
+	return reserveMixedPortWithTCP(net.Listen)
+}
+
+// ReserveMixedPort prefers an existing automatically assigned port if it is
+// still free. A zero or occupied port gets a new assignment from the OS.
+func ReserveMixedPort(preferred int) (int, func(), error) {
+	if preferred != 0 {
+		tcp, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", preferred))
 		if err == nil {
-			return tcp.Addr().(*net.TCPAddr).Port, func() {
-				_ = tcp.Close()
-				_ = udp.Close()
-			}, nil
+			if port, release, err := reserveMixedUDP(tcp); err == nil {
+				return port, release, nil
+			}
 		}
-		_ = tcp.Close()
+	}
+	return reserveMixedPort()
+}
+
+func reserveMixedPortWithTCP(listenTCP func(string, string) (net.Listener, error)) (int, func(), error) {
+	// TCP :0 normally finds a usable port in one attempt. On Windows its
+	// consecutive choices can all be in a UDP-only exclusion. Spread fallback
+	// candidates over the IANA dynamic range, probing each band once.
+	const firstDynamic = 49152
+	const bands = 32
+	const bandWidth = (65536 - firstDynamic) / bands
+	startBand := rand.IntN(bands)
+	var lastErr error
+	for attempt := 0; attempt <= bands; attempt++ {
+		address := "127.0.0.1:0"
+		if attempt > 0 {
+			band := (startBand + attempt - 1) % bands
+			address = fmt.Sprintf("127.0.0.1:%d", firstDynamic+band*bandWidth+rand.IntN(bandWidth))
+		}
+		tcp, err := listenTCP("tcp4", address)
+		if err != nil {
+			if attempt == 0 {
+				return 0, nil, err
+			}
+			lastErr = err
+			continue
+		}
+		port, release, err := reserveMixedUDP(tcp)
+		if err == nil {
+			return port, release, nil
+		}
 		lastErr = err
 	}
 	return 0, nil, lastErr
+}
+
+func reserveMixedUDP(tcp net.Listener) (int, func(), error) {
+	udp, err := net.ListenPacket("udp4", tcp.Addr().String())
+	if err != nil {
+		_ = tcp.Close()
+		return 0, nil, err
+	}
+	return tcp.Addr().(*net.TCPAddr).Port, sync.OnceFunc(func() {
+		_ = tcp.Close()
+		_ = udp.Close()
+	}), nil
 }
 
 // StartPreflight starts an isolated Mihomo instance for s's route with

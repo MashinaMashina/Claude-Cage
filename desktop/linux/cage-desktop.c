@@ -284,6 +284,40 @@ static void focus_changed(GObject *object, GParamSpec *spec, gpointer data) {
     (void)object; (void)spec; (void)data;
     publish_focus();
 }
+/* On Linux X11, fractional scaling via Xft.dpi (e.g. 120/144/168 DPI) leaves
+ * GTK3's integer scale_factor (and WebKitGTK's devicePixelRatio) at 1. Expose
+ * the Xft DPI multiplier so remote guest displays render at host DPI while
+ * keeping a 1:1 physical framebuffer. When scale_factor > 1, devicePixelRatio
+ * already carries the window scale and gtk-xft-dpi varies between X11/Wayland,
+ * so leave the extra multiplier at 1. */
+static double linux_display_scale_factor(int scale_factor, int xft_dpi) {
+    if (scale_factor > 1 || xft_dpi <= 96 * 1024) return 1.0;
+    double factor = (double)xft_dpi / (96.0 * 1024.0);
+    if (!isfinite(factor) || factor < 1.0) return 1.0;
+    return factor > 4.0 ? 4.0 : factor;
+}
+static double current_display_scale(void) {
+    int scale_factor = app.web ? gtk_widget_get_scale_factor(GTK_WIDGET(app.web))
+        : app.window ? gtk_widget_get_scale_factor(app.window) : 1;
+    gint xft_dpi = -1;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings) g_object_get(settings, "gtk-xft-dpi", &xft_dpi, NULL);
+    return linux_display_scale_factor(scale_factor, xft_dpi);
+}
+static void publish_display_scale(void) {
+    if (!app.window) return;
+    char buf[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_dtostr(buf, sizeof buf, current_display_scale());
+    char *code = g_strdup_printf(
+        "window.cageHostDisplayScale=%s;window.dispatchEvent(new Event('cage-display-scale'));",
+        buf);
+    script(code);
+    g_free(code);
+}
+static void display_scale_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)object; (void)spec; (void)data;
+    publish_display_scale();
+}
 static void publish_visibility(void) {
     GdkWindow *window = gtk_widget_get_window(app.window);
     gboolean visible = gtk_widget_get_visible(app.window) && window &&
@@ -1103,7 +1137,8 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
     } else if (!strcmp(name, "appReference")) {
         const char *kind = text_member(request, "kind");
         const char *uri = !strcmp(kind, "source") ? "https://github.com/Lee-xeo/Claude-Cage/commits/main"
-            : !strcmp(kind, "releases") ? "https://github.com/Lee-xeo/Claude-Cage/releases" : NULL;
+            : !strcmp(kind, "releases") ? "https://github.com/Lee-xeo/Claude-Cage/releases"
+            : !strcmp(kind, "proxy-migration") ? "https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/guide/network.md#%E4%BB%8E%E6%9C%AC%E6%9C%BA%E4%BB%A3%E7%90%86%E8%BD%AF%E4%BB%B6%E5%AF%BC%E5%85%A5" : NULL;
         if (!uri) reply_error(reply, "未知的项目页面");
         else {
             GError *error = NULL;
@@ -1360,6 +1395,14 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
         else if (strlen(connection_id) > 128) reply_error(reply, "通知连接标识无效。");
         else notification_send(reply, context, title, body, terminal_id, connection_id,
             !sound || !JSON_NODE_HOLDS_VALUE(sound) || json_node_get_value_type(sound) != G_TYPE_BOOLEAN || json_node_get_boolean(sound));
+    } else if (!strcmp(name, "focusWindow")) {
+        if (app.window) {
+            gtk_widget_show(app.window);
+            gtk_window_deiconify(GTK_WINDOW(app.window));
+            gtk_window_present(GTK_WINDOW(app.window));
+            publish_visibility();
+        }
+        reply_json(reply, context, "true");
     } else if (!strcmp(name, "refreshLanguage")) {
         const char *args[] = {app.backend, "interface-language", "--json", NULL};
         backend_arguments_limited(args, 4, 64 * 1024, language_refreshed, pending_reply(reply, context));
@@ -1382,14 +1425,16 @@ static void install_bridge(void) {
     g_free(app.token);
     app.token = g_uuid_string_random();
     char *token = quote(app.token);
+    char scale_buf[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_dtostr(scale_buf, sizeof scale_buf, current_display_scale());
     char *code = g_strdup_printf(
         "(()=>{'use strict';window.cageLinuxBridgeInit='injected';if(window!==window.top||location.protocol!=='http:'||location.hostname!=='localhost'||location.port!=='%d')return;"
-        "window.cageLinuxBridgeInit='origin-valid';window.cageNativeIMEAvailable=true;try{"
+        "window.cageLinuxBridgeInit='origin-valid';window.cageNativeIMEAvailable=true;window.cageHostDisplayScale=%s;try{"
         "const transport=window.webkit.messageHandlers.cageTransport;const token=%s;"
         "const cage=Object.freeze({postMessage(request){return transport.postMessage({token,request});}});"
         "Object.defineProperty(window,'cageNativeBridge',{value:cage,writable:false,configurable:false});"
         "window.cageLinuxBridgeInit='ready';}catch(error){window.cageLinuxBridgeInit=error.name;}"
-        "})();", app.port, token);
+        "})();", app.port, scale_buf, token);
     /* The host allowlist narrows injection; the script and native receiver
      * both enforce the exact controller port. */
     char *origin = g_strdup("http://localhost/*");
@@ -1503,6 +1548,7 @@ static void load_changed(WebKitWebView *web, WebKitLoadEvent event, gpointer dat
         gtk_stack_set_visible_child_name(GTK_STACK(app.stack), "web");
         gtk_widget_grab_focus(GTK_WIDGET(web));
         publish_visibility();
+        publish_display_scale();
     }
 }
 static gboolean load_failed(WebKitWebView *web, WebKitLoadEvent event, const char *uri, GError *error, gpointer data) {
@@ -1673,6 +1719,9 @@ static void update_menu(void) {
 }
 static void create_window(void) {
     app.window = gtk_application_window_new(app.application);
+    /* The layout owns its menu bar. Global menu modules may publish it back
+     * to GtkApplication; rendering that model again recurses on Wayland. */
+    gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(app.window), FALSE);
     gtk_window_set_title(GTK_WINDOW(app.window), "Cage");
     gtk_window_set_default_size(GTK_WINDOW(app.window), 1280, 850);
     gtk_widget_set_size_request(app.window, 820, 580);
@@ -1682,7 +1731,10 @@ static void create_window(void) {
     g_signal_connect(app.window, "map-event", G_CALLBACK(visibility_changed), NULL);
     g_signal_connect(app.window, "unmap-event", G_CALLBACK(visibility_changed), NULL);
     g_signal_connect(app.window, "notify::is-active", G_CALLBACK(focus_changed), NULL);
-    g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", &app.initial_dark, NULL);
+    g_signal_connect(app.window, "notify::scale-factor", G_CALLBACK(display_scale_changed), NULL);
+    GtkSettings *gtk_settings = gtk_settings_get_default();
+    g_object_get(gtk_settings, "gtk-application-prefer-dark-theme", &app.initial_dark, NULL);
+    g_signal_connect(gtk_settings, "notify::gtk-xft-dpi", G_CALLBACK(display_scale_changed), NULL);
     GtkWidget *layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(app.window), layout);
     app.menu = g_menu_new();
@@ -1789,7 +1841,15 @@ static int self_test(void) {
     g_assert_false(valid_workbench("file:///tmp/workbench.html", 0, FALSE));
     g_assert_false(valid_workbench("javascript:alert(1)", 0, FALSE));
     g_assert_false(valid_workbench("http://localhost:80/#secret", 0, TRUE));
-    g_print("Linux desktop origin policy: 11 checks passed.\n");
+    g_assert_true(fabs(linux_display_scale_factor(1, -1) - 1.0) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 96 * 1024) - 1.0) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 120 * 1024) - 1.25) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 144 * 1024) - 1.5) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 168 * 1024) - 1.75) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 192 * 1024) - 2.0) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(1, 500 * 1024) - 4.0) < 1e-6);
+    g_assert_true(fabs(linux_display_scale_factor(2, 192 * 1024) - 1.0) < 1e-6);
+    g_print("Linux desktop origin and display scale policy: 19 checks passed.\n");
     return 0;
 }
 int main(int argc, char **argv) {

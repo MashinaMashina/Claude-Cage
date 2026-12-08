@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CLAUDE_DESKTOP_UPDATE_CONFIRM,
   canDeleteDesktop,
+  claudeDesktopUpdateEventAction,
   desktopClipboardState,
   desktopMergeNoticeTarget,
   desktopTitle,
@@ -13,10 +15,38 @@ import {
   reconcileAccountDesktopPanes,
   soleDesktopInstance,
   visibleDesktopCount,
+  workbenchAudioEnabled,
+  workbenchYieldsClipboard,
 } from "./account-desktop-state.mjs";
 
 const instanceA = { id: "a".repeat(24), number: 1, label: "工作账号", running: true };
 const instanceB = { id: "b".repeat(24), number: 2, label: "备用账号", running: true };
+
+test("shared audio and microphone stay enabled while viewing numbered account desktops (#1290)", () => {
+  const active = {
+    running: true,
+    storageRecovery: false,
+    environmentUpdateRequired: false,
+    connectionError: "",
+  };
+  assert.equal(workbenchAudioEnabled(active), true);
+  assert.equal(workbenchAudioEnabled({ ...active, accountDesktopShown: true }), true);
+  assert.equal(workbenchAudioEnabled({ ...active, running: false }), false);
+  assert.equal(workbenchAudioEnabled({ ...active, storageRecovery: true }), false);
+  assert.equal(workbenchAudioEnabled({ ...active, environmentUpdateRequired: true }), false);
+  assert.equal(workbenchAudioEnabled({ ...active, connectionError: "连接中断" }), false);
+});
+
+test("only the desktop in front connects the shared clipboard", () => {
+  const page = { key: "t3code/app", kind: "desktop-app" };
+  const pluginShown = { managementPage: "plugin-view", page, pluginDesktopRunning: { [page.key]: true } };
+  assert.equal(workbenchYieldsClipboard({ accountDesktopShown: true }), true);
+  assert.equal(workbenchYieldsClipboard(pluginShown), true);
+  // A plugin desktop that is not running has no connection to give way to.
+  assert.equal(workbenchYieldsClipboard({ ...pluginShown, pluginDesktopRunning: {} }), false);
+  assert.equal(workbenchYieldsClipboard({ ...pluginShown, managementPage: "plugins" }), false);
+  assert.equal(workbenchYieldsClipboard({ ...pluginShown, page: { key: page.key, kind: "view" } }), false);
+});
 
 test("isolated desktop clipboard stays connected across window occlusion and pauses polling only", () => {
   const active = desktopClipboardState({
@@ -166,4 +196,15 @@ test("single desktop uses flat mode and switches to tree mode only with multiple
   const unsupportedMulti = { supported: false, instances: [defaultEntry, instanceA], redirects: {}, default_removed: false };
   assert.equal(isMultiDesktopMode(unsupportedMulti), false);
   assert.deepEqual(soleDesktopInstance(unsupportedMulti), defaultEntry);
+});
+
+test("claudeDesktopUpdateEventAction deduplicates prompts and respects active jobs", () => {
+  assert.equal(CLAUDE_DESKTOP_UPDATE_CONFIRM.title, "更新 Claude Desktop？");
+  assert.equal(claudeDesktopUpdateEventAction({ job: null, dialogOpen: false, prompting: false }), "prompt");
+  assert.equal(claudeDesktopUpdateEventAction({ job: { running: false, kind: "claude-desktop-update" }, dialogOpen: false, prompting: false }), "prompt");
+  assert.equal(claudeDesktopUpdateEventAction({ job: null, dialogOpen: true, prompting: false }), "ignore");
+  assert.equal(claudeDesktopUpdateEventAction({ job: null, dialogOpen: false, prompting: true }), "ignore");
+  assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "claude-desktop-update" }, dialogOpen: false, prompting: false }), "ignore");
+  assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "claude-desktop-install" }, dialogOpen: false, prompting: false }), "ignore");
+  assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "environment-tools" }, dialogOpen: false, prompting: false }), "busy");
 });

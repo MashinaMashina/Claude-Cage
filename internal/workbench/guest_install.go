@@ -55,6 +55,12 @@ func (s *Server) guestInstallView() (guestInstallView, error) {
 		return v, err
 	}
 	loc, err := cage.GetStorageLocation(s.profile)
+	if errors.Is(err, cage.ErrStorageMissing) {
+		// The saved environment folder is gone. Report a new environment so
+		// the folder picker stays available instead of failing the whole read.
+		v.Fresh = true
+		return v, nil
+	}
 	if err != nil {
 		return v, err
 	}

@@ -138,7 +138,13 @@ systemd-notify() { touch "$TEST_READY"; }
 claude-desktop() { ` + appBody + `; }
 `
 			script := strings.ReplaceAll(sessionScript, "/usr/bin/python3", "python3")
-			script = strings.ReplaceAll(script, "/usr/local/bin/cage-display-governor", filepath.Join(dir, "missing-governor"))
+			script = strings.ReplaceAll(script, "/usr/local/libexec/display-governor", filepath.Join(dir, "missing-governor"))
+			// The shared start helper the guest installs next to the session.
+			helper, err := filepath.Abs(filepath.Join("..", "cage", "desktop-start.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			script = strings.ReplaceAll(script, "/usr/local/lib/desktop-start.sh", helper)
 
 			stopUnlocker := make(chan struct{})
 			go func() {
@@ -243,5 +249,41 @@ claude-desktop() { ` + appBody + `; }
 				t.Fatalf("stopping marker exists=%t, want %t", markerErr == nil, tc.wantStopMarker)
 			}
 		})
+	}
+}
+
+// Fake systemctl: stopping a unit that was never installed exits 5, as
+// systemd does, and a loaded unit reports the state in SERVICE_STATE.
+func runStopDefaultDesktop(t *testing.T, state string) error {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"sudo": "#!/bin/sh\nexec \"$@\"\n",
+		"systemctl": "#!/bin/sh\ncase \"$1:$SERVICE_STATE\" in\n" +
+			"stop:missing) echo 'Unit desktop-session.service not loaded.' >&2; exit 5 ;;\n" +
+			"stop:stuck) exit 1 ;;\nstop:*) exit 0 ;;\n" +
+			"cat:missing) exit 1 ;;\ncat:*) exit 0 ;;\nesac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", "-c", "set -e\n"+stopDefaultDesktop+"\necho continued")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SERVICE_STATE="+state)
+	output, err := cmd.CombinedOutput()
+	if err == nil && strings.TrimSpace(string(output)) != "continued" {
+		t.Fatalf("state %s: output %q", state, output)
+	}
+	return err
+}
+
+func TestDesktopUpdateContinuesWhenDesktopWasNeverOpened(t *testing.T) {
+	for _, state := range []string{"missing", "running"} {
+		if err := runStopDefaultDesktop(t, state); err != nil {
+			t.Fatalf("state %s stopped the update: %v", state, err)
+		}
+	}
+	if err := runStopDefaultDesktop(t, "stuck"); err == nil {
+		t.Fatal("a Desktop that keeps running must still stop the update")
 	}
 }

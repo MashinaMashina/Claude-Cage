@@ -104,9 +104,31 @@ try {
   assert.equal(await workspace.locator(".terminal-chrome:visible").count(), 2);
   assert.equal(await workspace.locator(".terminal-view:not(.concealed)").count(), 2);
   await page.setViewportSize({ width: 1360, height: 850 });
+  // Hold a list fetched before creation until the new pane is visible.
+  const staleList = Promise.withResolvers();
+  const releaseList = Promise.withResolvers();
+  const terminalRoute = "**/api/terminals";
+  const holdList = async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const snapshot = structuredClone(state.terminals);
+    staleList.resolve();
+    await releaseList.promise;
+    await route.fulfill({ json: snapshot });
+  };
+  await page.route(terminalRoute, holdList);
+  await staleList.promise;
   await primaryPane.getByRole("button", { name: "向下拆分" }).click();
   await page.getByRole("menuitem", { name: "普通终端", exact: true }).click();
   const third = terminalPane(state.terminals.at(-1).id);
+  await third.waitFor();
+  await page.unroute(terminalRoute, holdList);
+  const thirdID = state.terminals.at(-1).id;
+  const freshList = page.waitForResponse(async response => {
+    if (new URL(response.url()).pathname !== "/api/terminals" || response.request().method() !== "GET") return false;
+    return (await response.json()).some(row => row.id === thirdID);
+  });
+  releaseList.resolve();
+  await freshList;
   await third.waitFor();
   const below = await third.boundingBox();
   const above = await primaryPane.boundingBox();
@@ -154,12 +176,37 @@ try {
   await newPane.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelectorAll('[data-terminal-pane]:not([hidden])').length === 2);
   assert.equal(await third.getAttribute("data-focused"), "true");
+  // Visit another environment before returning to this focused pane.
+  const originalDirectory = state.status.environment_directory;
+  const originalTerminals = state.terminals;
+  state.status.environment_directory = "/another-environment";
+  state.terminals = [{ ...term, id: "other-terminal", title: "另一环境终端" }];
+  await page.getByRole("tab", { name: "另一环境终端", exact: true }).click();
+  await terminalPane("other-terminal").waitFor();
+  state.status.environment_directory = originalDirectory;
+  state.terminals = originalTerminals;
+  await third.waitFor();
+  await page.waitForFunction(id => document.querySelector(`[data-terminal-pane="terminal:${id}"]`)?.dataset.focused === "true",
+    thirdID);
   await third.getByRole("button", { name: "退出分屏" }).click();
   await horizontal.waitFor({ state: "hidden" });
   assert.equal(await workspace.locator("[data-terminal-pane]:visible").count(), 1);
   assert.equal(state.terminals.length, 2);
+
+  // Both tabs still exist. A global preference from a different environment
+  // must not replace this environment's last focused pane on reload.
+  const thirdTitle = state.terminals.find(tab => tab.id === thirdID).title;
+  await page.evaluate(id => localStorage.setItem("cage-active", "terminal:" + id), term.id);
+  await page.reload();
+  await page.waitForFunction(title => document.title === title + " · Cage", thirdTitle);
+
+  // A first visit after an upgrade can still use the old client preference.
+  state.status.environment_directory = "/never-visited";
+  await page.evaluate(id => localStorage.setItem("cage-active", "terminal:" + id), term.id);
+  await page.reload();
+  await page.waitForFunction(title => document.title === title + " · Cage", term.title);
   assert.deepEqual(errors, []);
-  console.log("Passed: cancel, left/right drops, pane focus, native split, independent headers and navigation, nested terminal splits, pointer/keyboard resize, move, close, exit and terminal continuity");
+  console.log("Passed: cancel, left/right drops, pane focus, native split, independent headers and navigation, nested terminal splits, pointer/keyboard resize, move, close, exit, stale-list rejection and per-environment pane focus");
 } finally {
   await browser.close();
 }

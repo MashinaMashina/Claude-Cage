@@ -31,7 +31,7 @@ class ChannelTests(unittest.TestCase):
         environment = patch.dict(os.environ, self.env)
         environment.start()
         self.addCleanup(environment.stop)
-        self.root = self.home / ".local/share/cage/cli-channels"
+        self.root = self.home / ".local/share/workbench/cli-channels"
         root_patch = patch.object(channel, "ROOT", self.root)
         root_patch.start()
         self.addCleanup(root_patch.stop)
@@ -508,9 +508,11 @@ class ChannelTests(unittest.TestCase):
         channel.save(path, {"cli_id": self.session, "config": str(config), "workspace": self.project,
                             "pid": child.pid, "pid_birth": channel.process_birth(child.pid),
                             "sent": [{"id": row_id, "text": "delivered"}]})
+        # A view that waited for the held lock would never return; the limit
+        # only has to outlast a slow interpreter start on a loaded runner.
         read = subprocess.run([sys.executable, "-I", str(source), "view", "-"],
                               input=json.dumps({"cli_id": self.session, "connection": connection, "config": str(config)}),
-                              text=True, env=self.env, capture_output=True, check=True, timeout=3)
+                              text=True, env=self.env, capture_output=True, check=True, timeout=15)
         view = json.loads(read.stdout)
         self.assertTrue(view["paused"])
         self.assertEqual([turn["prompt"] for turn in view["turns"]], ["delivered"])
@@ -773,7 +775,7 @@ class ChannelTests(unittest.TestCase):
         with patch.object(channel, "Path", path), patch.object(channel.sys, "platform", "linux"), patch.object(channel.subprocess, "run", side_effect=migrate) as run:
             self.assertTrue(channel.migrate_cage_policy())
             self.assertTrue(json.loads(policy.read_text())["channelsEnabled"])
-            backup = policy.with_name("managed-settings.json.cage-before-channels")
+            backup = policy.with_name("managed-settings.json.before-channels")
             self.assertEqual(json.loads(backup.read_text()), original)
             blocked = {**original, "channelsEnabled": False}
             policy.write_text(json.dumps(blocked))
@@ -803,6 +805,109 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(view["turns"][1]["prompt"], "phone question")
         self.assertEqual(view["turns"][1]["text"], "phone answer")
         self.assertNotIn("private tool output", json.dumps(view))
+
+    @unittest.skipUnless(os.name == "posix", "guest relocation runs on POSIX")
+    def test_discover_keeps_active_account_terminal_after_relocation(self):
+        account = "a" * 24
+        former = self.home / ".local/share/cage"
+        config = former / "claude-accounts" / account / "config"
+        history = config / "projects/project" / (self.session + ".jsonl")
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"cwd": self.project, "uuid": self.session, "type": "user",
+                                       "message": {"content": "existing history"}}) + "\n")
+        connection = str(uuid.uuid4())
+        state = former / "cli-channels" / connection / "state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"cli_id": self.session, "workspace": self.project, "config": str(config),
+                                     "pid": os.getpid(), "pid_birth": channel.process_birth(os.getpid())}))
+        relocation = source.parents[1] / "cage/data-relocate.py"
+        subprocess.run([sys.executable, "-I", str(relocation), str(self.home), "test"],
+                       check=True, capture_output=True, env=self.env)
+
+        with patch.object(channel, "running_sessions", return_value=[{"sessionId": self.session, "pid": os.getpid()}]):
+            rows = channel.discover({"accounts": [account], "workspaces": [self.project], "fresh": True})
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["cli_id"], self.session)
+            self.assertEqual(rows[0]["connection"], connection)
+            self.assertTrue(rows[0]["running"])
+            self.assertFalse(rows[0]["external_running"])
+            view = channel.view(channel.config_directory(account), self.session)
+            self.assertEqual(view["connection"], connection)
+            self.assertEqual([turn["prompt"] for turn in view["turns"]], ["existing history"])
+
+    @unittest.skipUnless(os.name == "posix", "guest relocation runs on POSIX")
+    def test_recovered_history_reads_appends_through_both_paths(self):
+        account = "a" * 24
+        share = self.home / ".local/share"
+        share.mkdir(parents=True)
+        moved = self.home / "other-volume"
+        moved.mkdir()
+        current = share / "workbench"
+        current.symlink_to(moved)
+        former = share / "cage"
+        former.symlink_to("workbench")
+        relative = Path("claude-accounts", account, "config")
+        name = Path("projects/project", self.session + ".jsonl")
+        recovery = share / "workbench.recovered-fixture"
+        recovery.mkdir(mode=0o700)
+        backing = recovery / "cage" / relative / name
+        backing.parent.mkdir(parents=True)
+        normal = current / relative / name
+        normal.parent.mkdir(parents=True)
+        normal.symlink_to(backing)
+        unrelated = str(uuid.uuid4())
+        (normal.parent / (unrelated + ".jsonl")).symlink_to(backing)
+
+        def append(writer, content):
+            row = {"cwd": self.project, "uuid": str(uuid.uuid4()), "type": "user", "message": {"content": content}}
+            writer.write(json.dumps(row) + "\n")
+            writer.flush()
+
+        with backing.open("a", encoding="utf-8") as writer, patch.object(channel, "running_sessions", return_value=[]):
+            append(writer, "first prompt")
+            config = current / relative
+            request = {"accounts": [account], "workspaces": [self.project]}
+            first = channel.discover(request)
+            self.assertEqual([row["cli_id"] for row in first], [self.session])
+            token = channel.view_token(config, self.session)
+
+            append(writer, "old terminal appended this")
+            self.assertNotEqual(channel.view_token(config, self.session), token)
+            self.assertEqual([row["cli_id"] for row in channel.discover(request)], [self.session])
+            self.assertEqual(channel.view(config, unrelated)["turns"], [])
+            for root in (former, current, moved):
+                self.assertEqual([row["prompt"] for row in channel.view(root / relative, self.session)["turns"]],
+                                 ["first prompt", "old terminal appended this"])
+
+        subpath = name.parent / self.session / "subagents"
+        children = config / subpath
+        children.mkdir(parents=True)
+        stored = recovery / "cage" / relative / subpath
+        stored.mkdir(parents=True)
+        for filename in ("agent-linked.jsonl", "agent-hardlinked.jsonl", "agent-conflict.jsonl"):
+            (stored / filename).write_text(filename)
+        (children / "agent-linked.jsonl").symlink_to(stored / "agent-linked.jsonl")
+        os.link(stored / "agent-hardlinked.jsonl", children / "agent-hardlinked.jsonl")
+        (children / "agent-conflict.jsonl").write_text("different current data")
+        (children / "agent-foreign.jsonl").symlink_to(stored / "agent-conflict.jsonl")
+
+        purge = {"cli_id": self.session, "config": str(config), "workspace": self.project, "expect_history": True}
+        unlink = Path.unlink
+        def interrupted(path, *args, **kwargs):
+            if path == normal.parent.resolve() / normal.name:
+                raise OSError("interrupted before removing alias")
+            return unlink(path, *args, **kwargs)
+        with patch.object(channel, "active_session", return_value=False):
+            with patch.object(Path, "unlink", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+                channel.purge_session(purge)
+            self.assertFalse(backing.exists())
+            self.assertTrue(normal.is_symlink())
+            self.assertEqual(channel.purge_session(purge), {"ok": True})
+            self.assertEqual(channel.purge_session(purge), {"ok": True})
+        self.assertFalse(os.path.lexists(normal))
+        self.assertFalse((stored / "agent-linked.jsonl").exists())
+        self.assertFalse((stored / "agent-hardlinked.jsonl").exists())
+        self.assertEqual((stored / "agent-conflict.jsonl").read_text(), "agent-conflict.jsonl")
 
     def test_history_pairs_tool_only_rows_and_keeps_task_notice(self):
         self.history(self.session, self.project, [
@@ -884,7 +989,7 @@ class ChannelTests(unittest.TestCase):
         utf8_path = self.root / "utf8.json"
         channel.save(utf8_path, {"title": "中文会话🚀"})
         self.assertEqual(channel.read_json(utf8_path)["title"], "中文会话🚀")
-        fake_account = self.home / "cage-claude-account"
+        fake_account = self.home / "claude-account"
         fake_account.write_text(
             "def profile(name): return name\n"
             "def has_status_line(base): return False\n"
@@ -896,7 +1001,7 @@ class ChannelTests(unittest.TestCase):
         with patch.object(channel, "migrate_cage_policy"), patch.object(channel, "active_session", return_value=False), \
                 patch.object(channel.os, "execvpe") as execute:
             channel.launch({"id": connection, "session_id": self.session,
-                            "prefix": ["env", "CAGE_CLAUDE_SUBJECT=" + "a" * 64, str(fake_account), "run", account_id]})
+                            "prefix": ["env", "ACCOUNT_SUBJECT=" + "a" * 64, str(fake_account), "run", account_id]})
         self.assertTrue(execute.called)
         settings = channel.read_json(self.root / connection / "settings.json")
         self.assertEqual(settings["statusLine"]["padding"], 2)
@@ -1012,7 +1117,8 @@ class ChannelTests(unittest.TestCase):
                 channel.save(self.root / old / "state.json", {"cli_id": self.session, "turn_done": 4, "updated_at": now - 600,
                                                              "approvals": [{"id": "a-old"}]})
                 watcher = self.watcher({"connections": [active, old, late], "heartbeat": 30, "inotify": inotify})
-                first = self.read_event(watcher)
+                # The first event also waits for the guest Python interpreter to start.
+                first = self.read_event(watcher, timeout=15)
                 self.assertEqual(first["id"], f"{active}:turn:1")
                 self.assertEqual(first["event"], "turn_completed")
                 channel.save(self.root / active / "state.json", {"cli_id": self.session, "turn_done": 2, "updated_at": time.time()})

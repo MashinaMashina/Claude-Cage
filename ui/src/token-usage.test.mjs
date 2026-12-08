@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { heatLevel, heatmapTooltipPosition, metricValue, summarizeUsage, usageBreakdown, usageSeries, yearCalendar } from "./token-usage.mjs";
+import { compactTokens, heatLevel, heatmapTooltipPosition, metricValue, summarizeUsage, usageBreakdown, usageSeries, yearCalendar } from "./token-usage.mjs";
+
+test("compact token counts use the language selected in the workbench", () => {
+  const russian = value => compactTokens(value, "ru").replace(/[\u00a0\u202f]/g, " ");
+  assert.equal(russian(1_250_000), "1,3 млн");
+  assert.equal(russian(55_000), "55 тыс.");
+  assert.equal(russian(11), "11");
+  assert.equal(compactTokens(1_018_000, "zh-CN"), "101.8万");
+  assert.equal(compactTokens(55_000, "en-US"), "55K");
+});
 
 test("all four token categories are counted once, with model and source filters",()=>{
   const rows=[{date:"2026-01-01",model:"a",source:"default",input_tokens:10,output_tokens:20,cache_read_input_tokens:30,cache_creation_input_tokens:40,requests:1},

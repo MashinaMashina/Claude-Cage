@@ -68,13 +68,13 @@ func controllerRequestBudget(path string) time.Duration {
 func openController(profile string) (*controllerClient, error) {
 	path := filepath.Join(profile, "control.json")
 	if err := host.CheckPrivateFile(path); err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || controlRecordBusy(err) {
 			return nil, errControllerUnavailable
 		}
 		return nil, err
 	}
 	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || controlRecordBusy(err) {
 		return nil, errControllerUnavailable
 	}
 	if err != nil {
@@ -120,6 +120,16 @@ func connectController(profile string) (*controllerClient, error) {
 		// record. An occupied or inaccessible lock must preserve its owner.
 		if controllerLockFree(profile) {
 			return nil, errControllerUnavailable
+		}
+		if status == http.StatusUnauthorized {
+			// The replacement may have published its private record while the
+			// request using the previous credentials was in flight.
+			if latest, err := openController(profile); err == nil {
+				defer latest.close()
+				if latest.record.Port != record.Port || latest.record.PID != record.PID || latest.record.Token != record.Token {
+					return nil, errControllerUnavailable
+				}
+			}
 		}
 		return nil, errors.New("无法认证已有后台，未尝试终止或替换它。")
 	}

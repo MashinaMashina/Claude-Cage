@@ -26,18 +26,19 @@ import (
 // Config exposes display metadata only. Data and subscription credentials stay
 // on the host; ID is a content-bound, session-specific handle, not a file path.
 type Config struct {
-	ID          string `json:"id"`
-	SourceID    string `json:"-"`
-	Client      string `json:"client"`
-	Name        string `json:"name"`
-	Current     bool   `json:"current"`
-	Nodes       int    `json:"nodes"`
-	Skipped     int    `json:"skipped"`
-	Warning     string `json:"warning,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Refreshable bool   `json:"refreshable"`
-	Data        []byte `json:"-"`
-	URL         string `json:"-"`
+	ID             string `json:"id"`
+	SourceID       string `json:"-"`
+	Client         string `json:"client"`
+	Name           string `json:"name"`
+	Current        bool   `json:"current"`
+	Nodes          int    `json:"nodes"`
+	Skipped        int    `json:"skipped"`
+	Warning        string `json:"warning,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Refreshable    bool   `json:"refreshable"`
+	MigrationGuide bool   `json:"migration_guide,omitempty"`
+	Data           []byte `json:"-"`
+	URL            string `json:"-"`
 }
 
 // Layout selects how a client directory is read. Plain scans top-level
@@ -70,6 +71,8 @@ const (
 	// ClashMi is Clash Mi. profiles.json lists each profile by its file name
 	// under profiles/ and records the one in use as current_id.
 	ClashMi
+	// Vortex clients on macOS share a cache path and bundle ID.
+	VortexCache
 )
 
 const encryptedConfigError = "配置文件使用 age 加密，Cage 不会解密私有配置，无法直接导入。请从原客户端或服务商导出明文 Clash/Mihomo YAML 后通过“添加来源”导入，或手动添加节点"
@@ -139,6 +142,7 @@ func Locations(platform, home, dataHome, configHome string) []Location {
 			out = append(out, Location{"ClashX Meta", custom, Plain, ""})
 		}
 		out = append(out, Location{"ShadowsocksX-NG", filepath.Join(home, ".ShadowsocksX-NG"), Plain, ""})
+		out = append(out, Location{"Vortex (蓝天云 / SakuraCat)", filepath.Join(home, ".config", "com.vortex.helper"), VortexCache, ""})
 		out = append(out, surgeProfileDirectories(home)...)
 	}
 	if platform == "windows" {
@@ -238,6 +242,16 @@ func Scan(locations []Location, key []byte) []Config {
 			}
 		}
 		switch loc.Layout {
+		case VortexCache:
+			// Check only the directory entry; a .yaml suffix is not evidence
+			// of a particular brand, encoding or importable node list.
+			info, err := os.Lstat(filepath.Join(root, "config.yaml"))
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			notice := Config{Client: loc.Client, Name: "本机配置", Error: "检测到共享配置目录。私有缓存不能直接导入；如有服务商提供的明文 YAML 或订阅链接，请使用“添加来源”。", MigrationGuide: true}
+			signConfig(&notice, filepath.Join(root, "config.yaml"), key)
+			out = append(out, notice)
 		case SakuraCat:
 			// A future plain Clash/Mihomo config.json stays importable; anything
 			// else is reported once without echoing file names or content.
@@ -523,17 +537,25 @@ func Scan(locations []Location, key []byte) []Config {
 			if err != nil {
 				continue
 			}
-			count := 0
-			for _, file := range files {
-				ext := strings.ToLower(filepath.Ext(file.Name()))
-				if file.IsDir() || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
-					continue
+			// Reserve slots for current configs before opening the first 32
+			// files. ReadDir already orders the remaining names.
+			remaining := 32
+			for _, current := range []bool{true, false} {
+				for _, file := range files {
+					if remaining == 0 {
+						break
+					}
+					name := file.Name()
+					if file.IsDir() || isCurrentPlainConfig(name) != current {
+						continue
+					}
+					ext := strings.ToLower(filepath.Ext(name))
+					if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+						continue
+					}
+					add(name, "", name, "", current)
+					remaining--
 				}
-				if count >= 32 {
-					break
-				}
-				count++
-				add(file.Name(), "", file.Name(), "", file.Name() == "config.yaml" || file.Name() == "config.json" || file.Name() == "gui-config.json")
 			}
 		}
 	}
@@ -544,6 +566,13 @@ func Scan(locations []Location, key []byte) []Config {
 		return out[i].Current && !out[j].Current
 	})
 	return out
+}
+
+func isCurrentPlainConfig(name string) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.ToLower(name)
+	}
+	return name == "config.yaml" || name == "config.json" || name == "gui-config.json"
 }
 
 // flutterInternal lists files Flutter plugins write into a FlClash-family data

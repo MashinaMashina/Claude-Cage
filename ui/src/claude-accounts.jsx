@@ -1,10 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Globe2, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
+import { Modal, TerminalView } from "./views";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import crabIcon from "./claude-account-crab.svg";
 import "./claude-accounts.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
+import { localizeBackendMessage } from "./backend-message.mjs";
 
 // Ordinary reads never start an upstream usage query.
 export function useClaudeAccounts() {
@@ -308,7 +310,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount }) {
+function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, onConfirm }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -320,8 +322,11 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
   const isDraft = !fromTerminal && !profile.email && ["pending", "signed_out", "duplicate"].includes(profile.status);
   const savedLabel = label.trim() || profile.email;
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
+  const canOpenBrowser = desktopNetwork && !fromTerminal && profile.desktop_instance_id !== "default" && !profile.desktop_dedicated_network;
   const codeStatusTitle = profile.code_unlinked ? tr("Code 待授权") : "Code · " + (statusLabels[profile.status] ? tr(statusLabels[profile.status]) : tr("状态未知"));
-  const desktopStatusTitle = profile.desktop_status === "ready" ? tr("Desktop 已授权") : profile.desktop_instance_id ? tr("Desktop 待登录") : tr("Desktop 首次使用时授权");
+  const desktopStatusTitle = profile.desktop_status === "ready" ? tr("Desktop 已授权")
+    : profile.desktop_status === "identity_conflict" ? tr("Desktop 登录身份不匹配")
+    : profile.desktop_instance_id ? tr("Desktop 待登录") : tr("Desktop 首次使用时授权");
   const boundNodeName = useMemo(() => {
     if (!profile.proxy_node_id) return profile.desktop_dedicated_network ? tr("已有手动网络") : "";
     for (const source of proxySources) {
@@ -426,15 +431,26 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
         </dl>
         <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />
         {desktopNetwork && <label className="claude-config-field"><span>{tr("账号出口")}</span>
-          <InlineSelect inline aria-label={displayName + " " + tr("的代理节点")}
+          <InlineSelect aria-label={displayName + " " + tr("的代理节点")}
             value={profile.proxy_node_id || (profile.desktop_dedicated_network ? "legacy" : "")} disabled={busy}
-            onValueChange={node => perform(() => change({ action: "update", id: profile.id, proxy_node_id: node }))}>
+            onValueChange={node => perform(async () => {
+               if (profile.browser_profile) {
+                 const name = proxySources.flatMap(source => source.nodes).find(item => item.id === node)?.name;
+                 const confirmed = await onConfirm({
+                   title: tr("账号出口"),
+                   body: tr("确认将此账号的出口切换为「{0}」？", name || tr("跟随环境出口")),
+                   confirm: tr("保存"),
+                 });
+                 if (!confirmed) return;
+               }
+               await change({ action: "update", id: profile.id, proxy_node_id: node });
+             })}>
             <option value="">{tr("跟随环境出口")}</option>
             {profile.desktop_dedicated_network && <option value="legacy" disabled>{tr("已有手动网络")}</option>}
             {profile.proxy_node_id && !proxySources.some(source => source.nodes.some(node => node.id === profile.proxy_node_id)) &&
               <option value={profile.proxy_node_id} disabled>{tr("已绑定节点不可用")}</option>}
             {proxySources.map(source => <optgroup label={source.name} key={source.id}>
-              {source.nodes.map(node => <option value={node.id} key={node.id} disabled={Boolean(node.blocked_reason)}>{node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}</option>)}
+              {source.nodes.map(node => <option value={node.id} key={node.id} disabled={Boolean(node.blocked_reason || node.relay_required)}>{node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}</option>)}
             </optgroup>)}
           </InlineSelect>
         </label>}
@@ -453,10 +469,18 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
     </p>}
     {!fromTerminal && !profile.code_unlinked && profile.status === "changed" && <p className="field-help">{tr("请用原账号重新登录。")}</p>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
+    {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请用原账号重新登录。")}</p>}
     <ProfileNotices notices={profile.notices} />
     <div className="claude-profile-actions">
+      {canOpenBrowser && <button className="quiet-button" disabled={busy || !!environment}
+        onClick={() => perform(() => openAccountBrowser(profile))}>
+        <Globe2 size={14} />{tr("打开账号浏览器")}
+      </button>}
       {fromTerminal ? <span className="claude-profile-source">{tr("普通终端账号")}</span> :
-        <button className="quiet-button" disabled={busy || !!environment || active > 0} onClick={() => perform(() => login(profile.id))}>
+        <button className="quiet-button" disabled={busy || !!environment || active > 0} onClick={() => perform(async () => {
+          if (profile.browser_profile && !(await openAccountBrowser(profile))) return;
+          await login(profile.id, undefined, profile.browser_profile);
+        })}>
           <TerminalSquare size={14} />{profile.status === "ready" ? tr("重新授权 Code") : tr("授权 Code")}</button>}
       <button type="button" className={`quiet-button claude-config-toggle ${configOpen ? "open" : ""}`} aria-expanded={configOpen} onClick={() => setConfigOpen(!configOpen)}>
         <SlidersHorizontal size={13} />{tr("设置")}
@@ -481,14 +505,17 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
   </article>;
 }
 
-export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, onConfirm }) {
+export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, openAccountBrowser, onConfirm, onLoginTab, onStatus, terminalVisible }) {
   const tr = useTranslation();
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [openLoginTerminal, setOpenLoginTerminal] = useState("");
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [node, setNode] = useState("");
-  const nodeAvailable = !node || proxySources.some(source => source.nodes.some(n => n.id === node && !n.blocked_reason));
+  const [browserFirst, setBrowserFirst] = useState(false);
+  const [browserLabel, setBrowserLabel] = useState("");
+  const nodeAvailable = !node || proxySources.some(source => source.nodes.some(n => n.id === node && !n.blocked_reason && !n.relay_required));
   const [requestingUsage, setRequestingUsage] = useState(false);
   const [actionError, setActionError] = useState("");
   const [dragState, setDragState] = useState(null);
@@ -632,7 +659,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
           <span>{store.scheduling.mode === "sequential" ? tr("顺序优先") : tr("均衡分配")}</span>
         </button>
         <button className="primary" disabled={busy || !!enrollmentID || environmentBusy || !!environment}
-          aria-expanded={adding} onClick={() => setAdding(!adding)}><Plus size={15} />{tr("添加账号")}</button>
+          aria-expanded={adding} onClick={() => { setAdding(!adding); setBrowserFirst(false); setBrowserLabel(""); }}><Plus size={15} />{tr("添加账号")}</button>
       </div>
     </div>
     {schedulingOpen && (
@@ -652,19 +679,45 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
     )}
     {adding && <form className="claude-add-form" onSubmit={e=>{
       e.preventDefault();
-      if (nodeAvailable) perform(async()=>{await login(undefined,node);setAdding(false);});
+      if (!nodeAvailable) return;
+      perform(async () => {
+        if (browserFirst) {
+          const entry = await api("/claude-account-browsers", { label: browserLabel, proxy_node_id: node });
+          await load();
+          setAdding(false);
+          await openAccountBrowser(entry);
+        } else {
+          await login(undefined, node);
+          setAdding(false);
+        }
+      });
     }}>
-      {desktopNetwork && !!proxySources.length && <label>{tr("账号出口")}<InlineSelect inline aria-label={tr("新账号出口")} value={node} onValueChange={setNode}>
+      {browserFirst && <label>{tr("账号浏览器名称")}
+        <input value={browserLabel} maxLength={64} required onChange={event => setBrowserLabel(event.target.value)} />
+      </label>}
+      {desktopNetwork && !!proxySources.length && <label>{tr("账号出口")}<InlineSelect aria-label={tr("新账号出口")} value={node} onValueChange={setNode}>
         <option value="">{tr("跟随环境出口")}</option>
-        {proxySources.map(source=><optgroup key={source.id} label={source.name}>{source.nodes.map(n=><option value={n.id} key={n.id} disabled={Boolean(n.blocked_reason)}>{n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}</option>)}</optgroup>)}
+        {proxySources.map(source=><optgroup key={source.id} label={source.name}>{source.nodes.map(n=><option value={n.id} key={n.id} disabled={Boolean(n.blocked_reason || n.relay_required)}>{n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}</option>)}</optgroup>)}
       </InlineSelect></label>}
-      <div><button className="primary" disabled={busy || !!environment || !nodeAvailable}>{tr("开始授权")}</button>
+      <div><button className="primary" disabled={busy || !!environment || !nodeAvailable || browserFirst && !browserLabel.trim()}>
+        {tr(browserFirst ? "创建并打开浏览器" : "开始授权")}</button>
+        {desktopNetwork && <button type="button" disabled={busy} onClick={() => setBrowserFirst(!browserFirst)}>
+          {tr(browserFirst ? "直接授权" : "先在浏览器核验出口")}
+        </button>}
         <button type="button" onClick={()=>setAdding(false)}>{tr("取消")}</button></div>
     </form>}
-    {enrollmentID && <div className="claude-add-profile"><span role="status">{tr("正在等待 Claude 授权…")}</span><button onClick={() => perform(cancelLogin)}>{tr("取消授权")}</button></div>}
+    {enrollmentID && <div className="claude-add-profile"><span role="status">{tr("正在等待 Claude 授权…")}</span>
+      <button type="button" onClick={() => setOpenLoginTerminal(enrollmentID)}>{tr("打开授权终端")}</button>
+      <button onClick={() => perform(cancelLogin)}>{tr("取消授权")}</button></div>}
+    {enrollmentID && openLoginTerminal === enrollmentID && <Modal title="Claude 账号登录" wide onClose={() => setOpenLoginTerminal("")}>
+      <div className="claude-login-terminal">
+        <TerminalView key={enrollmentID} session={{id: enrollmentID, kind: "claude-login"}}
+          visible={terminalVisible} onStatus={onStatus} onLoginTab={onLoginTab} />
+      </div>
+    </Modal>}
     {(actionError || error) && <p className="account-error" role="alert">{actionError || error}</p>}
-    {loginNotice && <p className="claude-profile-note" role="status">{loginNotice}</p>}
-    {detectionError && <p className="account-error" role="alert">{detectionError}</p>}
+    {!enrollmentID && loginNotice && <p className="claude-profile-note" role="status">{localizeBackendMessage(loginNotice, tr)}</p>}
+    {detectionError && <p className="account-error" role="alert">{localizeBackendMessage(detectionError, tr)}</p>}
     {usageUnavailable && !environment && <p className="claude-profile-note" role="status">{usageUnavailable}</p>}
     {!running ? <p className="claude-profile-note">{tr("启动 Cage 环境后可检测普通终端的登录，也可登录新账号。")}</p> :
       detectionStatus === "offline" ? <p className="claude-profile-note">{tr("工作环境就绪后可检测和登录账号。")}</p> :
@@ -679,7 +732,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
         {accounts?.map((profile, index) => <ProfileCard proxySources={proxySources} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
-          busy={busy || environmentBusy} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount}
+          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} onConfirm={onConfirm}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>
     </div>

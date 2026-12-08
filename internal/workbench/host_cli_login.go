@@ -8,14 +8,16 @@ import (
 )
 
 type hostCLIFocus struct {
-	ID    string `json:"id"`
-	Tab   string `json:"tab,omitempty"`
-	until time.Time
+	ID      string `json:"id"`
+	Tab     string `json:"tab,omitempty"`
+	Desktop string `json:"desktop_instance_id,omitempty"`
+	until   time.Time
 }
 
-func (s *Server) requestCLIBrowser(tab string) {
+func (s *Server) requestCLIBrowser(focus hostCLIFocus) {
 	s.mu.Lock()
-	s.hostCLIBrowser = hostCLIFocus{ID: randomToken()[:16], Tab: tab, until: time.Now().Add(5 * time.Minute)}
+	focus.ID, focus.until = randomToken()[:16], time.Now().Add(5*time.Minute)
+	s.hostCLIBrowser = focus
 	s.mu.Unlock()
 }
 
@@ -23,7 +25,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { _, _, _ = c.ReadMessage(); cancel() }()
-	selection, selectErr := s.cliDefaultAccount("")
+	selection, selectErr := s.cliDefaultAccount(ctx, "")
 	var loginID string
 	if errors.Is(selectErr, errClaudeNeedsLogin) {
 		id, err := s.cliPinnedAccount()
@@ -91,10 +93,21 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			token := s.credentials.Token
 			s.mu.Unlock()
 			data := map[string]string{"url": "https://claude.ai"}
+			if !s.op.TryLock() {
+				return errTerminalBusy
+			}
+			defer s.op.Unlock()
 			if selection.ID != "" {
 				a, err := s.accountForRoute(selection.ID)
 				if err != nil {
 					return err
+				}
+				if a.BrowserProfile {
+					if err = s.openAccountBrowserPage(ctx, a, "https://claude.ai"); err != nil {
+						return err
+					}
+					s.requestCLIBrowser(hostCLIFocus{Desktop: a.DesktopInstanceID})
+					return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 				}
 				if a.ProxyNodeID != "" {
 					if err = s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
@@ -113,7 +126,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			if json.Unmarshal(reply, &tab) != nil || tab.ID == "" {
 				return errors.New("Cage 浏览器未能打开 Claude 页面")
 			}
-			s.requestCLIBrowser(tab.ID)
+			s.requestCLIBrowser(hostCLIFocus{Tab: tab.ID})
 			return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 		}
 	}
@@ -121,7 +134,17 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	if err != nil {
 		return err
 	}
-	s.requestCLIBrowser("")
+	focus := hostCLIFocus{}
+	if loginID != "" {
+		a, err := s.accountForRoute(loginID)
+		if err != nil {
+			return err
+		}
+		if a.BrowserProfile {
+			focus.Desktop = a.DesktopInstanceID
+		}
+	}
+	s.requestCLIBrowser(focus)
 	if err := c.event(hostCLIEvent{Type: "notice", Message: "请在 Cage 浏览器中完成 Claude 账号授权。"}); err != nil {
 		return err
 	}

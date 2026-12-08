@@ -148,7 +148,7 @@ test-third-party:
 # Each fuzzer for FUZZTIME (their seeds run with the tests). The vendored
 # sshocker's through tests/fuzz/go.work, which makes it fuzzable.
 FUZZTIME ?= 1m
-FUZZ = github.com/lima-vm/sshocker/pkg/reversesshfs github.com/pkg/sftp ./internal/env ./internal/gitguard \
+FUZZ = github.com/lima-vm/sshocker/pkg/reversesshfs github.com/pkg/sftp ./internal/env \
 	./internal/mounts ./internal/paths ./internal/runscript ./internal/ui ./internal/vmname
 fuzz:
 	@set -e; for pkg in $(FUZZ); do \

@@ -171,11 +171,30 @@ type ResourceStatus struct {
 	Error            string          `json:"error,omitempty"`
 }
 
-// memoryTarget grows immediately and reclaims only after sustained headroom.
+const (
+	// Require sustained host memory pressure before shrinking the guest balloon,
+	// so transient host spikes do not cap guest headroom.
+	hostPressureReclaimDelay = 10 * time.Second
+	// Require host pressure to stay clear briefly before restoring an idle guest
+	// to its full maximum, avoiding oscillation around the host pressure threshold.
+	hostCalmRestoreDelay = 10 * time.Second
+)
+
+// memoryPolicy keeps the guest at its full configured maximum during normal
+// operation so sudden bursts (such as opening multiple browser windows) use
+// available capacity immediately without waiting on polling. It only shrinks
+// the traditional balloon after sustained host memory pressure, and restores
+// the full maximum in one step once host pressure clears.
 // The requested target is not a measurement of the guest or host's resident RAM.
 type memoryPolicy struct {
-	maximum, target uint64
-	idleSince       time.Time
+	maximum, target   uint64
+	hostPressureSince time.Time
+	hostCalmSince     time.Time
+}
+
+func (p *memoryPolicy) resetTimers() {
+	p.hostPressureSince = time.Time{}
+	p.hostCalmSince = time.Time{}
 }
 
 func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
@@ -185,41 +204,40 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 	// Kernel bookkeeping and balloon pages are absent from MemTotal.
 	desired := min(p.maximum, max(min(uint64(2<<30), p.maximum), ((used+reserve+256*mib+255*mib)/(256*mib))*(256*mib)))
 	pressure := s.Available < max(uint64(512*mib), s.Total/8) || s.Stall >= 1
-	// Only an imminent out-of-memory condition justifies the whole budget at once.
-	severe := s.Available < max(uint64(256*mib), s.Total/16) || s.Stall >= 10
-	if pressure || desired > p.target {
-		p.idleSince = time.Time{}
-		if hostPressure {
-			return p.target
-		}
-		if severe {
+	if !hostPressure {
+		p.hostPressureSince = time.Time{}
+		if p.target >= p.maximum {
+			p.hostCalmSince = time.Time{}
 			return p.maximum
 		}
-		if pressure {
-			// Grow geometrically instead of jumping to the maximum: a short burst
-			// then stops at a modest target, a sustained one still reaches the
-			// maximum within a few two-second probes.
-			grown := p.target + max(uint64(2<<30), p.target/2)
-			return min(p.maximum, max(desired, (grown+256*mib-1)/(256*mib)*(256*mib)))
+		if pressure || desired > p.target {
+			return p.maximum
 		}
-		return desired
-	}
-	if desired+512*mib > p.target {
-		p.idleSince = time.Time{}
+		if p.hostCalmSince.IsZero() {
+			p.hostCalmSince = now
+		}
+		if now.Sub(p.hostCalmSince) >= hostCalmRestoreDelay {
+			return p.maximum
+		}
 		return p.target
 	}
-	if p.idleSince.IsZero() {
-		p.idleSince = now
+	p.hostCalmSince = time.Time{}
+	if pressure || desired+512*mib > p.target {
+		p.hostPressureSince = time.Time{}
+		return p.target
 	}
-	if now.Sub(p.idleSince) < 30*time.Second {
+	if p.hostPressureSince.IsZero() {
+		p.hostPressureSince = now
+	}
+	if now.Sub(p.hostPressureSince) < hostPressureReclaimDelay {
 		return p.target
 	}
 	// Never request another reclamation until the guest reflects the prior one.
 	if s.Balloon < p.maximum-p.target {
 		return p.target
 	}
-	// Reclaim a quarter of the excess per probe (at least 256 MiB), so a VM that
-	// booted at its maximum does not take minutes to return unused memory.
+	// Reclaim a quarter of the excess per probe (at least 256 MiB) while the
+	// host remains under sustained memory pressure.
 	step := max(256*mib, (p.target-desired)/4/(256*mib)*(256*mib))
 	return max(desired, p.target-step)
 }
@@ -279,7 +297,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 			status.UpdatedAt, status.HostPressure = now, host.MemoryPressure()
 			target := p.target
 			if err != nil {
-				p.idleSince = time.Time{}
+				p.resetTimers()
 				cause := usererror.Reason(err)
 				if cause == "" {
 					cause = "环境未能返回完整有效的内存与 CPU 数据"
@@ -303,7 +321,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 					diagnostics.Log("warn", "resources", fmt.Sprintf("guest OOM kills increased by %d; available=%d target=%d maximum=%d", sample.OOMKills-previous.OOMKills, sample.Available, p.target, maximum))
 				}
 				if previous.Boot != sample.Boot {
-					p.idleSince = time.Time{}
+					p.resetTimers()
 				}
 				target = p.next(now, sample, status.HostPressure)
 				previous = sample

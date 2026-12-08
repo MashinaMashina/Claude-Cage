@@ -75,11 +75,15 @@ export class LoginBrowser {
     }
     if (entry?.external) return { ...raw, routeScoped: true };
     let origin = "about:blank";
+    let resumeAuthorization = false;
     try {
       const url = new URL(raw.url);
       if (["https:", "http:"].includes(url.protocol)) origin = url.origin;
+      resumeAuthorization = Boolean(entry?.authorization && entry.authorization.targetId === raw.targetId &&
+        ["https://claude.ai", "https://claude.com"].includes(origin) &&
+        /^\/(?:cai\/)?(?:new\/?)?$/.test(url.pathname));
     } catch {}
-    return { ...raw, login: true, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
+    return { ...raw, login: true, resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
   }
 
   async open(login, address, activate, { private: privateLogin = true, route, account, external = false } = {}) {
@@ -125,37 +129,17 @@ export class LoginBrowser {
       const context = profile ? { browserContextId: profile.browserContextId } : {};
       stage = "create-target";
       const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true }, undefined, this.commandTimeout);
+      // Keep the original request only in this live browser session. The host
+      // receives a button state and never receives the OAuth query string.
+      if (!external && official.has(url.hostname) && /^\/(?:cai\/)?oauth\/authorize\/?$/.test(url.pathname) && url.search) {
+        entry.authorization = { url: url.href, targetId };
+      }
       entry.targets.add(targetId);
       this.targets.set(targetId, entry);
       stage = "activate-target";
       const sessionId = await activate({ targetId, ...context, type: "page", url: url.href });
       stage = "navigate";
-      // Page.navigate waits for response headers/commit, which on a slow proxy
-      // can exceed a short command timeout. Once the prepared tab is active and
-      // navigation has been dispatched, wait briefly for immediate CDP errors
-      // without destroying the tab if the remote server is still responding.
-      const navigation = Promise.resolve(this.cdp("Page.navigate", { url: url.href }, sessionId, this.navigateTimeout));
-      let deferred = false;
-      let waitTimer;
-      try {
-        await Promise.race([
-          navigation,
-          new Promise(resolve => {
-            waitTimer = setTimeout(() => {
-              deferred = true;
-              resolve();
-            }, this.navigateWait);
-            waitTimer.unref?.();
-          }),
-        ]);
-      } finally {
-        clearTimeout(waitTimer);
-      }
-      if (deferred) {
-        void navigation.catch(error => {
-          console.error(`Login browser navigation failed after handoff (stage=navigate): ${formatCDPDiagnostic(error)}`);
-        });
-      }
+      await this.navigate(url.href, sessionId);
       return { id: targetId, incognito: privateLogin };
     } catch (error) {
       console.error(`Login browser open failed (stage=${stage}): ${formatCDPDiagnostic(error)}`);
@@ -172,6 +156,43 @@ export class LoginBrowser {
       }
       throw new Error("授权页面未能打开");
     }
+  }
+
+  async navigate(url, sessionId) {
+    // Page.navigate waits for response headers/commit, which on a slow proxy
+    // can exceed a short command timeout. Once the prepared tab is active and
+    // navigation has been dispatched, wait briefly for immediate CDP errors
+    // without destroying the tab if the remote server is still responding.
+    const navigation = Promise.resolve(this.cdp("Page.navigate", { url }, sessionId, this.navigateTimeout));
+    let deferred = false;
+    let waitTimer, result;
+    try {
+      result = await Promise.race([
+        navigation,
+        new Promise(resolve => {
+          waitTimer = setTimeout(() => {
+            deferred = true;
+            resolve();
+          }, this.navigateWait);
+          waitTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(waitTimer);
+    }
+    if (deferred) {
+      void navigation.catch(error => {
+        console.error(`Login browser navigation failed after handoff (stage=navigate): ${formatCDPDiagnostic(error)}`);
+      });
+    }
+    return result;
+  }
+
+  async resumeAuthorization(id, session) {
+    const request = this.targets.get(id)?.authorization;
+    if (!request || request.targetId !== id) throw new Error("授权页面已关闭");
+    const result = await this.navigate(request.url, await session(id));
+    if (result?.errorText) throw new Error("授权页面未能打开");
   }
 
   async targetClosed(id) {

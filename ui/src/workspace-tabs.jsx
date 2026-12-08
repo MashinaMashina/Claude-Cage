@@ -358,7 +358,10 @@ export function WorkspaceTabs({
                 aria-description={tab.sessionPaused ? tr("已暂停") : runningElsewhere ? runningNotice : undefined}
                 aria-label={tab.claudeLabel ? `${title} · ${tab.claudeLabel}` : title}
                 aria-selected={tab.historySession ? undefined : tab.id === active}
-                aria-keyshortcuts={onSidebarReorder && tabs.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                aria-keyshortcuts={[
+                  !horizontal && !vertical && "F2",
+                  onSidebarReorder && tabs.length > 1 && "Alt+ArrowUp Alt+ArrowDown",
+                ].filter(Boolean).join(" ") || undefined}
                 tabIndex={
                   tab.id === active ||
                   (!tabs.some((t) => t.id === active) && index === firstFocusable)
@@ -379,6 +382,15 @@ export function WorkspaceTabs({
                       const button = event.currentTarget;
                       requestAnimationFrame(() => button.focus());
                     }
+                    return;
+                  }
+                  // F2 renames the focused sidebar row through the same handler
+                  // as its pencil. Only this row button listens, so terminals,
+                  // browser pages, editors and form fields keep their own F2.
+                  if (event.key === "F2" && !horizontal && !vertical && !event.repeat &&
+                      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                    event.preventDefault();
+                    if (!busy) onRename(tab);
                     return;
                   }
                   if (event.key === "F10" && event.shiftKey) {

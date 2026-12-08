@@ -168,7 +168,7 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 	value, resume := cliOption(args, "--resume", "-r")
 	_, cont := cliOption(args, "--continue", "-c")
 	if !resume && !cont {
-		return s.cliDefaultAccount(project)
+		return s.cliDefaultAccount(ctx, project)
 	}
 	s.claudeAccounts.mu.Lock()
 	list, err := s.loadClaudeAccounts()
@@ -176,14 +176,19 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 	if err != nil {
 		return claudeSelection{}, err
 	}
-	if len(list.Accounts) == 0 {
-		return claudeSelection{}, nil
-	}
 	accounts := []string{"default"}
+	registered := 0
 	for _, a := range list.Accounts {
+		if a.browserDraft() {
+			continue
+		}
+		registered++
 		if a.guestID() != "default" {
 			accounts = append(accounts, a.guestID())
 		}
+	}
+	if registered == 0 {
+		return claudeSelection{}, nil
 	}
 	roots := map[string]string{cwd: project}
 	explicit := resume && value != ""
@@ -229,10 +234,10 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		}
 		return claudeSelection{}, errors.New("原会话的 Claude 账号不可用，请在工作台检查")
 	}
-	if resume && validCLIUUID(value) && len(list.Accounts) > 1 {
+	if resume && validCLIUUID(value) && registered > 1 {
 		return claudeSelection{}, errors.New("未能确认原会话的账号，请使用 cage account run 指定原账号")
 	}
-	return s.cliDefaultAccount(project)
+	return s.cliDefaultAccount(ctx, project)
 }
 
 type hostCLIProcess struct {

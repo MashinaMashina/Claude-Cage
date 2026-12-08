@@ -36,38 +36,64 @@ def fixture_cli(args):
         (config / "fixture-history").write_text(args[args.index("--session-id") + 1])
     def window_changed(*_):
         os.write(1, f"window={os.get_terminal_size().columns}\n".encode())
+    # Use a wakeup pipe with select() so a SIGWINCH delivered right before
+    # blocking on stdin cannot sit pending behind CPython's buffered read().
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+    signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
     signal.signal(signal.SIGWINCH, window_changed)
     print("cli-ready=" + str(os.getpid()), flush=True)
-    for line in sys.stdin:
-        if line.strip() == "/exit":
-            print("cli-exiting", flush=True)
-            time.sleep(0.15)
-            sys.exit(23)
-        if line.strip() == "other":
-            # An unrelated foreground job owns an unfinished input line.
-            owner = os.getpgid(os.getppid())
-            ready, go = os.pipe()
-            other = os.fork()
-            if other == 0:
-                os.close(go)
-                os.setpgid(0, 0)
-                os.read(ready, 1)
-                print("other-ready", flush=True)
-                print("other-input=" + sys.stdin.readline().strip(), flush=True)
-                os.tcsetpgrp(0, owner)
-                os._exit(0)
-            os.close(ready)
-            os.setpgid(other, other)
-            os.tcsetpgrp(0, other)
-            os.write(go, b"1")
-            os.close(go)
-            os.kill(os.getpid(), signal.SIGSTOP)
-            os.waitpid(other, 0)
+    pending = b""
+    while True:
+        ready, _, _ = select.select([0, wake_r], [], [])
+        if wake_r in ready:
+            try:
+                while os.read(wake_r, 4096):
+                    pass
+            except BlockingIOError:
+                pass
+        if 0 not in ready:
             continue
-        if line.strip() == "/resume":
-            print("history=" + (config / "fixture-history").read_text(), flush=True)
-        else:
-            print("foreground=" + str(os.tcgetpgrp(0)), flush=True)
+        chunk = os.read(0, 4096)
+        if not chunk:
+            break
+        pending += chunk
+        while b"\n" in pending:
+            raw_line, pending = pending.split(b"\n", 1)
+            line = raw_line.decode("utf-8", "replace")
+            if line.strip() == "/exit":
+                print("cli-exiting", flush=True)
+                time.sleep(0.15)
+                sys.exit(23)
+            if line.strip() == "other":
+                # An unrelated foreground job owns an unfinished input line.
+                owner = os.getpgid(os.getppid())
+                ready_fd, go_fd = os.pipe()
+                other = os.fork()
+                if other == 0:
+                    signal.set_wakeup_fd(-1)
+                    os.close(wake_r)
+                    os.close(wake_w)
+                    os.close(go_fd)
+                    os.setpgid(0, 0)
+                    os.read(ready_fd, 1)
+                    print("other-ready", flush=True)
+                    print("other-input=" + sys.stdin.readline().strip(), flush=True)
+                    os.tcsetpgrp(0, owner)
+                    os._exit(0)
+                os.close(ready_fd)
+                os.setpgid(other, other)
+                os.tcsetpgrp(0, other)
+                os.write(go_fd, b"1")
+                os.close(go_fd)
+                os.kill(os.getpid(), signal.SIGSTOP)
+                os.waitpid(other, 0)
+                continue
+            if line.strip() == "/resume":
+                print("history=" + (config / "fixture-history").read_text(), flush=True)
+            else:
+                print("foreground=" + str(os.tcgetpgrp(0)), flush=True)
 
 
 class TerminalJobShutdownTest(unittest.TestCase):
@@ -102,12 +128,12 @@ class TerminalJobTest(unittest.TestCase):
         (home / ".bashrc").write_text("PS1='test-shell> '\n")
         bin_dir = home / "bin"
         bin_dir.mkdir()
-        installed = home / ".local/share/cage/cli-channel-code"
+        installed = home / ".local/share/workbench/cli-channel-code"
         installed.mkdir(parents=True)
         self.channel = installed / "fixture.py"
         shutil.copyfile(SOURCE / "cli_channel.py", self.channel)
         shutil.copyfile(SOURCE / "terminal_job.py", self.channel.with_suffix(".terminal.py"))
-        helper = bin_dir / "cage-claude-account"
+        helper = bin_dir / "claude-account"
         shutil.copyfile(SOURCE.parent / "cage" / "claude-account.py", helper)
         helper.chmod(0o700)
         shutil.copyfile(SOURCE.parent / "cage" / "client_runtime.py", bin_dir / "client_runtime.py")
@@ -117,13 +143,13 @@ class TerminalJobTest(unittest.TestCase):
         account = "ab" * 12
         subject = hashlib.sha256(b"fixture@example.invalid\n").hexdigest()
         self.session, connection = str(uuid.uuid4()), str(uuid.uuid4())
-        self.folder = home / ".local/share/cage/cli-channels" / connection
+        self.folder = home / ".local/share/workbench/cli-channels" / connection
         self.message = {"cli_id": self.session, "connection": connection, "workspace": str(self.workspace),
-                        "config": str(home / ".local/share/cage/claude-accounts" / account / "config")}
+                        "config": str(home / ".local/share/workbench/claude-accounts" / account / "config")}
         request = {"id": connection, "session_id": self.session,
-                   "prefix": ["env", "CAGE_CLAUDE_SUBJECT=" + subject, str(helper), "run", account]}
+                   "prefix": ["env", "ACCOUNT_SUBJECT=" + subject, str(helper), "run", account]}
         self.env = {"HOME": str(home), "PATH": str(bin_dir) + ":/usr/bin:/bin", "TERM": "xterm",
-                    "TMPDIR": str(home), "CAGE_WORKBENCH": "1", "LANG": "C"}
+                    "TMPDIR": str(home), "WORKBENCH_TERMINAL": "1", "LANG": "C"}
         self.pid, self.master = pty.fork()
         if self.pid == 0:
             if block_hangup:

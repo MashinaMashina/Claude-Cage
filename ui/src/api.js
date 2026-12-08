@@ -70,7 +70,11 @@ export async function api(path, body, method, headers = {}, { signal } = {}) {
   if (!response.ok) throw await responseError(response, path, options.method);
   let value;
   try { value = await response.json(); }
-  catch (error) { reportDiagnostic("frontend", error); throw new Error(localizeFailure(translate, errorText.invalidResponse, operationName(path, options.method)), { cause: error }); }
+  catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    reportDiagnostic("frontend", error);
+    throw new Error(localizeFailure(translate, errorText.invalidResponse, operationName(path, options.method)), { cause: error });
+  }
   if (path !== "/session" && !path.startsWith("/agent/native") && (!path.startsWith("/client/") || isProjectSharesPath(path))) assertConnection(connection);
   return value;
 }

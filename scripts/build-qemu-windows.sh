@@ -22,6 +22,11 @@ if [[ "$phase" == preflight || "$phase" == configure ]]; then
     compiler_bin="$(cygpath -m "$MINGW_PREFIX/bin")/"
     export CC="${CC:-${compiler_bin}gcc.exe -B$compiler_bin}"
     export CXX="${CXX:-${compiler_bin}g++.exe -B$compiler_bin}"
+    # MSYS2 rewrites environment values that look like POSIX path lists when
+    # it starts a native program, which splits "C:/...gcc.exe -BC:/..." at the
+    # colons. Pass exactly CC and CXX through unchanged (entries are prefixes
+    # of NAME=value, so CCACHE_* stays converted) and keep the caller's entries.
+    export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}CC=;CXX="
 fi
 
 if [[ "$phase" == preflight ]]; then

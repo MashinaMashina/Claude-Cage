@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +14,10 @@ import (
 
 func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	oldMem, oldCPU := host.MemGiB, host.CPUs
-	oldAvailable := host.WindowsAvailableMemory
-	t.Cleanup(func() { host.WindowsAvailableMemory = oldAvailable })
+	oldAvailable, oldCommit := host.WindowsAvailableMemory, host.WindowsCommitAvailable
+	t.Cleanup(func() { host.WindowsAvailableMemory, host.WindowsCommitAvailable = oldAvailable, oldCommit })
 	host.WindowsAvailableMemory = func() uint64 { return 16 << 30 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 0, false }
 	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
 	host.MemGiB = func() int { return 24 }
 	host.CPUs = func() int { return 10 }
@@ -85,30 +87,46 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 }
 
 func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
-	oldMem, oldCPU, oldAvailable := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
-	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = oldMem, oldCPU, oldAvailable })
+	oldMem, oldCPU, oldAvailable, oldCommit := host.MemGiB, host.CPUs, host.WindowsAvailableMemory, host.WindowsCommitAvailable
+	t.Cleanup(func() {
+		host.MemGiB, host.CPUs, host.WindowsAvailableMemory, host.WindowsCommitAvailable = oldMem, oldCPU, oldAvailable, oldCommit
+	})
 	t.Setenv("AGENT_VM_HOST_SHARE", "2")
 	host.MemGiB = func() int { return 15 }
 	host.CPUs = func() int { return 32 }
 	host.WindowsAvailableMemory = func() uint64 { return 6042 << 20 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 0, false }
 	s := testServer(t)
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), cage.EnvironmentRecord{Directory: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	check := func(wantMemory int, wantRestart bool) {
+	check := func(wantMemory int, wantRestart bool) string {
 		t.Helper()
 		w := request(s, "GET", "/api/environment/resources", "", "", true)
 		var data struct {
-			CPUs        int   `json:"cpus"`
-			Memory      int   `json:"memory_gib"`
-			Recommended int64 `json:"recommended_memory_bytes"`
-			Restart     bool  `json:"restart_required"`
+			CPUs        int    `json:"cpus"`
+			Memory      int    `json:"memory_gib"`
+			Recommended int64  `json:"recommended_memory_bytes"`
+			Restart     bool   `json:"restart_required"`
+			Error       string `json:"resource_error"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.CPUs != 16 || data.Memory != wantMemory || data.Recommended != int64(wantMemory)<<30 || data.Restart != wantRestart {
 			t.Fatalf("unexpected resource settings: %s (%v)", w.Body, err)
 		}
+		return data.Error
 	}
 	check(4, false)
+	// Issue #1395: plenty of physical memory, little commit headroom. The
+	// stopped VM's recommendation follows the smaller sample.
+	host.WindowsAvailableMemory = func() uint64 { return 18257 << 20 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 4 << 30, true }
+	check(3, false)
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 0, true }
+	if msg := check(cage.MinGuestMemoryGiB, false); !strings.Contains(msg, cage.WindowsCommitLow) || !strings.Contains(msg, "17.8 GiB") || !strings.Contains(msg, "0.0 GiB") {
+		t.Fatalf("stopped VM did not explain why its minimum cannot start: %q", msg)
+	}
+	host.WindowsAvailableMemory = func() uint64 { return 6042 << 20 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 0, false }
 	dir := s.instanceDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -120,6 +138,10 @@ func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.WindowsAvailableMemory = func() uint64 { t.Fatal("sampled available memory while the VM was running"); return 0 }
+	host.WindowsCommitAvailable = func() (uint64, bool) {
+		t.Fatal("sampled commit headroom while the VM was running")
+		return 0, false
+	}
 	for _, automatic := range []bool{true, false} {
 		status := cage.ResourceStatus{Version: 1, UpdatedAt: time.Now(), Maximum: 4 << 30, CPUs: 16, AutomaticAtStart: automatic}
 		if err := writePrivate(filepath.Join(dir, "cage-resources.json"), status); err != nil {

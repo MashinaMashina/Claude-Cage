@@ -162,9 +162,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 		}
 	}
 	// Simulate a log retained from a version with incomplete redaction.
-	if err := os.WriteFile(filepath.Join(store.dir, "events.jsonl"), legacy.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeRecord(t, filepath.Join(store.dir, "events.jsonl"), legacy.Bytes())
 	var bundle bytes.Buffer
 	if err := store.Export(&bundle, "test", []byte(proxyFailure), "collected"); err != nil {
 		t.Fatal(err)

@@ -73,9 +73,6 @@ func stopWindowsCore(profile string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(filepath.Clean(core), filepath.Clean(record.Executable)) {
-		return errors.New("Cage 代理进程不属于当前安装目录")
-	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, record.PID)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 		return removeStaleCore(profile, path)
@@ -103,6 +100,9 @@ func stopWindowsCore(profile string) error {
 		// The recorded core exited and its PID was reused, typically after a
 		// reboot. Forget the stale record and leave the other process alone.
 		return removeStaleCore(profile, path)
+	}
+	if !strings.EqualFold(filepath.Clean(core), filepath.Clean(record.Executable)) {
+		return errCoreFromOtherInstall
 	}
 	var code uint32
 	if err := windows.GetExitCodeProcess(handle, &code); err != nil {
