@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"strings"
 	"time"
 )
@@ -62,7 +63,7 @@ func (a *localAccount) generateRecovery(password string) (string, error) {
 		return "", err
 	}
 	if err = writePrivate(a.path, &record); err != nil {
-		return "", errors.New("恢复密钥未能保存，原有恢复方式保持有效")
+		return "", usererror.Russian("Не удалось сохранить ключ восстановления. Прежний способ восстановления остаётся действительным.")
 	}
 	a.record = &record
 	a.nextAttempt = time.Time{}
@@ -92,7 +93,7 @@ func (a *localAccount) resetPassword(code, password string) (string, error) {
 	}
 	if len(key) != 32 {
 		a.nextAttempt = time.Now().Add(time.Second)
-		return "", errors.New("恢复密钥不正确或已失效，请核对保存的最新密钥")
+		return "", usererror.Russian("Ключ восстановления неверен или недействителен. Сверьте его с последним сохранённым ключом.")
 	}
 	defer clear(key)
 	record, err := a.passwordRecord(key, password)
@@ -110,7 +111,7 @@ func (a *localAccount) resetPassword(code, password string) (string, error) {
 	record.Devices = nil
 	record.RequireAuthentication = true
 	if err = writePrivate(a.path, record); err != nil {
-		return "", errors.New("新密码未能保存，原密码与恢复密钥仍然有效")
+		return "", usererror.Russian("Не удалось сохранить новый пароль. Прежний пароль и ключ восстановления остаются действительными.")
 	}
 	a.record = record
 	a.nextAttempt = time.Time{}

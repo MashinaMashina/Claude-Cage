@@ -13,7 +13,7 @@ registry=/usr/local/lib/desktop-apps/schemes
 id=$(awk -v s="$scheme" '$1 == s && $2 ~ /^[0-9a-f]+$/ && length($2) == 24 {print $2; exit}' "$registry" 2>/dev/null || :)
 [[ -n $id ]] || exit 1
 runtime="/run/desktop-$id"
-systemctl is-active --quiet "desktop-$id.service" || { echo '应用尚未打开' >&2; exit 1; }
+systemctl is-active --quiet "desktop-$id.service" || { echo 'Приложение ещё не открыто' >&2; exit 1; }
 test -s "$runtime/display" && test -s "$runtime/bus-address"
 mapfile -d '' -t command < <(python3 -I -c 'import json,sys
 for value in json.load(open(sys.argv[1]))["command"]: sys.stdout.write(value + "\0")' "/usr/local/lib/desktop-apps/$id/app.json")

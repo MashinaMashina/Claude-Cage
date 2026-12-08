@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/gorilla/websocket"
 )
 
@@ -92,7 +93,7 @@ func (w *hostCLIPipeOutput) Write(data []byte) (int, error) {
 			}
 			n := binary.BigEndian.Uint32(b[1:5])
 			if n > 64<<10 {
-				return 0, errors.New("无效的客机输出长度")
+				return 0, usererror.Russian("Недопустимая длина вывода гостевой системы.")
 			}
 			if len(b)-5 < int(n) {
 				return len(data), nil
@@ -102,7 +103,7 @@ func (w *hostCLIPipeOutput) Write(data []byte) (int, error) {
 				return 0, err
 			}
 		default:
-			return 0, errors.New("无效的客机输出格式")
+			return 0, usererror.Russian("Недопустимый формат вывода гостевой системы.")
 		}
 	}
 	return len(data), nil
@@ -129,7 +130,7 @@ func hostCLIExitCode(err error) int {
 	return 1
 }
 
-var errHostCLILogin = errors.New("Claude Code 需要登录 Claude 账号，请运行 cage login")
+var errHostCLILogin = usererror.Russian("Для Claude Code требуется вход в аккаунт Claude. Выполните cage login.")
 
 func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 	ws, err := s.upgrade(w, r)
@@ -153,7 +154,7 @@ func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 	case "accounts", "account-status", "use-account", "rename-account", "resolve-name":
 		err = s.cliAccountCommand(r.Context(), c, input)
 	default:
-		err = errors.New("未知的 Cage 终端操作")
+		err = usererror.Russian("Неизвестная операция терминала Cage.")
 	}
 	if err != nil {
 		kind := "error"
@@ -232,10 +233,10 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		if strings.HasSuffix(strings.ReplaceAll(latest.Config, "\\", "/"), "/.claude") {
 			return claudeSelection{}, nil
 		}
-		return claudeSelection{}, errors.New("原会话的 Claude 账号不可用，请在工作台检查")
+		return claudeSelection{}, usererror.Russian("Аккаунт Claude исходной сессии недоступен. Проверьте его в рабочем пространстве.")
 	}
 	if resume && validCLIUUID(value) && registered > 1 {
-		return claudeSelection{}, errors.New("未能确认原会话的账号，请使用 cage account run 指定原账号")
+		return claudeSelection{}, usererror.Russian("Не удалось подтвердить аккаунт исходной сессии. Укажите его через cage account run.")
 	}
 	return s.cliDefaultAccount(ctx, project)
 }
@@ -290,7 +291,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	project, cwd, dir := "", "", ""
 	if !global {
 		if !filepath.IsAbs(in.Directory) {
-			return nil, errors.New("请选择绝对项目路径")
+			return nil, usererror.Russian("Выберите абсолютный путь к проекту.")
 		}
 		dir, err = validateWorkspace(in.Directory, s.profile)
 		if err != nil {
@@ -330,10 +331,10 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			if err != nil {
 				return nil, err
 			}
-			return nil, errors.New("该账号正在登录，请等待已有登录完成")
+			return nil, usererror.Russian("Вход в этот аккаунт уже выполняется. Дождитесь его завершения.")
 		}
 		if changeAuth && s.activeAccountRuns()[account.ID] > 0 {
-			return nil, errors.New("该账号仍有运行中的任务，请在任务结束后更改授权")
+			return nil, usererror.Russian("У аккаунта ещё есть работающие задачи. Измените авторизацию после их завершения.")
 		}
 	}
 	if account.ID != "" && update {
@@ -582,7 +583,7 @@ func serveHostCLITerminal(ctx context.Context, c *hostCLIConn, t *terminalSessio
 				closed := t.closed
 				t.mu.Unlock()
 				if !closed {
-					return errors.New("终端输出未能及时接收，可从工作台接回会话")
+					return usererror.Russian("Вывод терминала не получен вовремя. Сессию можно открыть заново из рабочего пространства.")
 				}
 				select {
 				case <-ctx.Done():

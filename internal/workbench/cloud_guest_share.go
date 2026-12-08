@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -14,6 +13,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -22,7 +22,7 @@ import (
 const clientMountRoot = "/run/client-projects"
 
 var clientMountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
-var errClientMountGone = errors.New("本机项目共享已断开，请在本机重新选择文件夹")
+var errClientMountGone = usererror.Russian("Общий доступ к локальному проекту прерван. Выберите папку в локальном Cage снова.")
 
 type guestClientMount struct {
 	ctx    context.Context
@@ -99,7 +99,7 @@ for p in "$root"/*; do
   sudo -n rmdir -- "$p" || true
 done`
 	if _, err := s.guest(ctx, recoverScript); err != nil {
-		return errors.New("无法清理上次连接遗留的本机项目挂载")
+		return usererror.Russian("Не удалось очистить точку монтирования локального проекта, оставшуюся от предыдущего подключения.")
 	}
 	s.mu.Lock()
 	if s.clientMounts == nil {
@@ -116,24 +116,24 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.URL.Query().Get("id")
 	if !clientMountID.MatchString(id) {
-		http.Error(w, "本机项目标识无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый идентификатор локального проекта.", http.StatusBadRequest)
 		return
 	}
 	path := clientMountRoot + "/" + id
 	if r.Method == http.MethodGet {
 		if _, err := s.clientMountWorkspace(path); err != nil {
-			http.Error(w, "本机项目尚未连接", http.StatusConflict)
+			russianHTTPError(w, "Локальный проект ещё не подключён.", http.StatusConflict)
 			return
 		}
 		jsonReply(w, map[string]string{"workspace": path})
 		return
 	}
 	if !httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), "cage-sftp-v1") || r.ContentLength != 0 {
-		http.Error(w, "需要项目共享连接", http.StatusBadRequest)
+		russianHTTPError(w, "Требуется подключение к общему проекту.", http.StatusBadRequest)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在处理其他操作", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией.", http.StatusConflict)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -150,7 +150,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.op.Unlock()
 	if !available {
-		http.Error(w, "环境未就绪、共享已存在或已达共享上限", http.StatusConflict)
+		russianHTTPError(w, "Среда не готова, общий доступ уже настроен или достигнут лимит общих ресурсов.", http.StatusConflict)
 		return
 	}
 	defer func() {
@@ -169,7 +169,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+clientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
 	finishSetup()
 	if err != nil {
-		http.Error(w, "无法准备云端容器挂载位置", http.StatusConflict)
+		russianHTTPError(w, "Не удалось подготовить точку монтирования в облачном контейнере.", http.StatusConflict)
 		return
 	}
 	defer func() {
@@ -179,7 +179,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	}()
 	conn, buffer, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		http.Error(w, "无法建立项目共享数据流", http.StatusServiceUnavailable)
+		russianHTTPError(w, "Не удалось установить поток данных общего проекта.", http.StatusServiceUnavailable)
 		return
 	}
 	defer conn.Close()

@@ -13,7 +13,7 @@ func transferMetadataError(w http.ResponseWriter, err error) {
 	} else if errors.Is(err, transfermeta.ErrMalformed) {
 		http.Error(w, transfermeta.ErrMalformed.Error(), http.StatusUnprocessableEntity)
 	} else {
-		http.Error(w, "文件元数据清理失败，请重试", http.StatusInternalServerError)
+		russianHTTPError(w, "Не удалось очистить метаданные файлов. Повторите попытку.", http.StatusInternalServerError)
 	}
 }
 

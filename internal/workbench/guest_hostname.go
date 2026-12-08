@@ -16,6 +16,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed guest_hostname.py
@@ -49,7 +50,7 @@ func (s *Server) hostnameChangePending() bool {
 
 func (s *Server) guestHostnameHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) || !s.canManageGuestHostname(r) {
-		http.Error(w, "只能在本机的 Lima 环境中修改主机名", http.StatusForbidden)
+		russianHTTPError(w, "Имя компьютера можно изменить только в локальной среде Lima.", http.StatusForbidden)
 		return
 	}
 	var input struct {
@@ -61,7 +62,7 @@ func (s *Server) guestHostnameHandler(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
 		input.Recover == (input.Hostname != "") || input.Recover == (input.ExpectedHostname != "") {
-		http.Error(w, "主机名修改请求无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый запрос на изменение имени компьютера.", http.StatusBadRequest)
 		return
 	}
 	if !input.Recover {
@@ -84,33 +85,33 @@ func (s *Server) guestHostnameHandler(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) changeGuestHostname(expected, target string) error {
 	if s.hostnameChangePending() {
-		return errors.New("请先恢复上次中断的主机名修改")
+		return usererror.Russian("Сначала восстановите состояние после предыдущей прерванной смены имени компьютера.")
 	}
 	s.mu.Lock()
 	ready := s.ready && !s.closing
 	s.mu.Unlock()
 	if !ready || !s.localVMStorage() || s.storageRecoveryStatus().Required {
-		return errors.New("Cage 环境尚未就绪")
+		return usererror.Russian("Среда Cage ещё не готова.")
 	}
 	ctx := s.operationContext()
 	profile, err := guestprofile.Load(s.profile)
 	if err != nil || profile == nil {
-		return errors.New("找不到现有的设备配置")
+		return usererror.Russian("Текущая конфигурация устройства не найдена.")
 	}
 	instance := cage.InstanceName(s.profile, s.environmentDir())
 	info, err := s.hookCurrentLima(ctx, instance)
 	if err != nil || info.Identity == nil || info.Identity.Validate() != nil {
-		return errors.New("找不到有效的 Lima 设备身份")
+		return usererror.Russian("Не найден действительный идентификатор устройства Lima.")
 	}
 	old, err := s.readGuestHostname(ctx)
 	if err != nil {
 		return err
 	}
 	if old != expected {
-		return errors.New("当前主机名已变化，请刷新环境状态后重试")
+		return usererror.Russian("Текущее имя компьютера изменилось. Обновите состояние среды и повторите попытку.")
 	}
 	if strings.EqualFold(old, target) {
-		return errors.New("新主机名与当前主机名相同")
+		return usererror.Russian("Новое имя компьютера совпадает с текущим.")
 	}
 	change := hostnameChange{
 		Instance: instance, IdentityUUID: info.Identity.UUID, ProfileHostname: profile.Hostname, IdentityHostname: info.Identity.Hostname,
@@ -176,10 +177,10 @@ func (s *Server) recoverHostnameChange() error {
 		change.Instance != cage.InstanceName(s.profile, s.environmentDir()) ||
 		change.GuestHostname == "" || change.Target == "" ||
 		change.ProfileHostname == "" || change.IdentityHostname == "" {
-		return errors.New("上次主机名修改记录与当前 Cage 环境不匹配")
+		return usererror.Russian("Запись о предыдущей смене имени относится к другой среде Cage.")
 	}
 	if change.IdentityUUID == "" {
-		return errors.New("旧版主机名修改记录缺少设备 UUID，无法核对原设备。已保留修改记录与备份，请手动核对原环境后恢复")
+		return usererror.Russian("В старой записи о смене имени нет UUID устройства. Запись и резервная копия сохранены. Перед восстановлением проверьте исходную среду вручную.")
 	}
 	ctx := s.operationContext()
 	info, err := s.hookCurrentLima(ctx, change.Instance)
@@ -187,7 +188,7 @@ func (s *Server) recoverHostnameChange() error {
 		return fmt.Errorf("无法核对待恢复环境的设备 UUID: %w", err)
 	}
 	if info.Identity == nil || info.Identity.UUID != change.IdentityUUID {
-		return errors.New("当前设备 UUID 与主机名修改记录不符。已保留备份，请切回原设备后重试")
+		return usererror.Russian("UUID текущего устройства не совпадает с записью о смене имени. Резервная копия сохранена. Переключитесь на исходное устройство и повторите попытку.")
 	}
 	if change.Verified {
 		if !s.vmRunning() {
@@ -209,7 +210,7 @@ func (s *Server) rollbackHostnameChange(change hostnameChange) error {
 	defer cancel()
 	profile, err := guestprofile.Load(s.profile)
 	if err != nil || profile == nil {
-		return errors.New("无法读取需要恢复的设备配置")
+		return usererror.Russian("Не удалось прочитать конфигурацию устройства для восстановления.")
 	}
 	if !change.GuestWriteStarted {
 		if !s.vmRunning() {
@@ -325,7 +326,7 @@ func (s *Server) readGuestHostname(ctx context.Context) (string, error) {
 	defer cancel()
 	data, err := s.guest(ctx, "hostname")
 	if err != nil || strings.TrimSpace(string(data)) == "" {
-		return "", errors.New("无法读取当前来宾主机名")
+		return "", usererror.Russian("Не удалось прочитать текущее имя гостевой системы.")
 	}
 	return strings.TrimSpace(string(data)), nil
 }
@@ -341,7 +342,7 @@ func (s *Server) verifyGuestHostname(ctx context.Context, want string, verifySta
 	}
 	data, err := s.guest(ctx, command)
 	if err != nil || strings.TrimSpace(string(data)) != wantOutput {
-		return errors.New("重启后主机名或浏览器就绪状态验证失败")
+		return usererror.Russian("После перезапуска не удалось подтвердить имя компьютера или готовность браузера.")
 	}
 	return nil
 }
@@ -363,7 +364,7 @@ test ! -e "$lock"
 test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quote(profile.BrowserHomePath()+"/profile/SingletonLock"))
 	command := shellescape.QuoteCommand([]string{"sudo", "-n", "bash", "-c", stop})
 	if _, err := s.guest(ctx, command); err != nil {
-		return errors.New("Chromium 未能正常关闭，主机名未能安全修改")
+		return usererror.Russian("Chromium не завершил работу корректно. Имя компьютера осталось прежним.")
 	}
 	return nil
 }

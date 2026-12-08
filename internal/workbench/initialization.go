@@ -11,6 +11,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 func (s *Server) writeInitialization(r *http.Request, record initializationRecord) error {
@@ -23,11 +24,11 @@ func (s *Server) writeInitialization(r *http.Request, record initializationRecor
 	// account.mu during lock acquisition, VM checks or network observation.
 	if !s.account.mu.TryLock() {
 		// Do not wait behind account I/O after checking the network lease.
-		return errors.New("账户状态正在更新，请稍后重新进入工作台")
+		return usererror.Russian("Состояние аккаунта обновляется. Повторите вход в рабочее пространство позже.")
 	}
 	defer s.account.mu.Unlock()
 	if epoch == nil || epoch != s.account.epoch || epoch.Err() != nil || len(s.account.key) != 32 {
-		return errors.New("Cage 登录状态已变化，请重新进入工作台")
+		return usererror.Russian("Состояние входа в Cage изменилось. Войдите в рабочее пространство снова.")
 	}
 	if err := r.Context().Err(); err != nil {
 		return err
@@ -219,7 +220,7 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Action == "complete" {
 		if err := s.lockCompletion(r.Context()); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeAppError(w, err, http.StatusConflict)
 			return
 		}
 	} else if !s.op.TryLock() {

@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"math"
 	"net/mail"
 	"os"
@@ -18,8 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-var errNoClaudeAllocation = errors.New("暂无可分配的 Claude 账号。请在账号面板检查登录、参与状态和额度重置时间")
-var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
+var errNoClaudeAllocation = usererror.Russian("Нет доступных для назначения аккаунтов Claude. Проверьте вход, участие в распределении и время сброса лимита.")
+var errClaudeNeedsLogin = usererror.Russian("В выбранный аккаунт Claude нужно войти повторно.")
 
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
@@ -174,11 +174,11 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		return list, nil
 	}
 	if err != nil || json.Unmarshal(data, &list) != nil || list.Accounts == nil {
-		return list, errors.New("Claude 账号文件无法读取，请检查配置目录或恢复备份")
+		return list, usererror.Russian("Не удалось прочитать файл аккаунтов Claude. Проверьте каталог конфигурации или восстановите резервную копию.")
 	}
 	list.Scheduling = list.Scheduling.defaults()
 	if !list.Scheduling.valid() {
-		return list, errors.New("Claude 调度设置无效，请检查配置文件")
+		return list, usererror.Russian("Недопустимые настройки распределения аккаунтов Claude. Проверьте файл конфигурации.")
 	}
 	ids := make(map[string]bool)
 	profiles := make(map[string]bool)
@@ -188,10 +188,10 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			a.Source = "managed"
 		}
 		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
-			return list, errors.New("Claude 账号文件含无效或重复的记录，请从备份恢复")
+			return list, usererror.Russian("Файл аккаунтов Claude содержит неверные или повторяющиеся записи. Восстановите резервную копию.")
 		}
 		if a.BrowserProfile && (!validClaudeID(a.DesktopInstanceID) || a.Source != "managed" || a.DesktopDedicatedNetwork) {
-			return list, errors.New("账号浏览器配置无效，请从备份恢复")
+			return list, usererror.Russian("Недопустимая конфигурация браузера аккаунта. Восстановите резервную копию.")
 		}
 		// Older quota probes could mark a Desktop-only identity as changed.
 		// Keep any historical readings, but discard the unbound probe status.
@@ -202,17 +202,17 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		ids[a.ID] = true
 		if a.Source == "managed" {
 			if profiles[a.guestID()] {
-				return list, errors.New("多个账号引用了同一个独立登录目录，请从备份恢复")
+				return list, usererror.Russian("Несколько аккаунтов используют один каталог отдельных данных входа. Восстановите резервную копию.")
 			}
 			profiles[a.guestID()] = true
 		}
 	}
 	if list.PendingLogin != "" && (!validClaudeID(list.PendingLogin) || ids[list.PendingLogin] || profiles[list.PendingLogin]) {
-		return list, errors.New("Claude 登录记录损坏，请恢复备份")
+		return list, usererror.Russian("Запись о входе в Claude повреждена. Восстановите резервную копию.")
 	}
 	for _, subject := range list.DismissedDefaults {
 		if !validClaudeSubject(subject) {
-			return list, errors.New("Claude 账号文件含无效的已移除记录，请从备份恢复")
+			return list, usererror.Russian("Файл аккаунтов Claude содержит недопустимые записи об удалённых аккаунтах. Восстановите резервную копию.")
 		}
 	}
 	if err := list.validateDesktopBindings(); err != nil {
@@ -230,7 +230,7 @@ func (list *claudeAccountList) assignNumbers() error {
 			continue
 		}
 		if seen[account.Number] {
-			return errors.New("Claude 账号编号重复，请检查配置文件")
+			return usererror.Russian("Номер аккаунта Claude уже используется. Проверьте файл конфигурации.")
 		}
 		seen[account.Number] = true
 		list.LastNumber = max(list.LastNumber, account.Number)
@@ -238,7 +238,7 @@ func (list *claudeAccountList) assignNumbers() error {
 	for i := range list.Accounts {
 		if list.Accounts[i].Number == 0 {
 			if list.LastNumber == math.MaxUint32 {
-				return errors.New("Claude 账号编号已用尽")
+				return usererror.Russian("Доступные номера аккаунтов Claude исчерпаны.")
 			}
 			list.LastNumber++
 			list.Accounts[i].Number = list.LastNumber
@@ -252,7 +252,7 @@ func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
 		return err
 	}
 	if err := writePrivate(filepath.Join(s.profile, "claude-accounts.json"), list); err != nil {
-		return errors.New("Claude 账号设置未保存，请检查配置目录权限和磁盘空间")
+		return usererror.Russian("Настройки аккаунта Claude не сохранены. Проверьте права на каталог конфигурации и свободное место.")
 	}
 	s.desktopCatalogRevision.Add(1)
 	return nil
@@ -292,22 +292,22 @@ func validDesktopLabel(label string) bool {
 func (list *claudeAccountList) change(input claudeAccountInput) error {
 	label := strings.TrimSpace(input.Label)
 	if input.Action != "update" {
-		return errors.New("未知 Claude 账号操作")
+		return usererror.Russian("Неизвестная операция с аккаунтом Claude.")
 	}
 	a := list.find(input.ID)
 	if a == nil {
-		return errors.New("未找到 Claude 账号，请刷新面板")
+		return usererror.Russian("Аккаунт Claude не найден. Обновите панель.")
 	}
 	next := *a
 	if input.Label != "" {
 		if !validClaudeLabel(label) && (label == "" || label != a.Email) {
-			return errors.New("备注最多 64 个字符，不能含控制字符")
+			return usererror.Russian("Заметка может содержать до 64 символов без управляющих символов.")
 		}
 		next.Label = label
 	}
 	if input.DesktopDedicatedNetwork != nil {
 		if input.ProxyNodeID != nil || a.ProxyNodeID != "" || a.BrowserProfile {
-			return errors.New("请从账号出口选择代理节点或跟随环境出口")
+			return usererror.Russian("Выберите прокси-узел для аккаунта или используйте выход среды.")
 		}
 		next.DesktopDedicatedNetwork = *input.DesktopDedicatedNetwork
 	}
@@ -317,7 +317,7 @@ func (list *claudeAccountList) change(input claudeAccountInput) error {
 	if input.HandoffGroup != nil {
 		group := strings.TrimSpace(*input.HandoffGroup)
 		if len(group) > 64 || strings.IndexFunc(group, unicode.IsControl) >= 0 {
-			return errors.New("接续分组最多 64 字节，不能含控制字符")
+			return usererror.Russian("Имя группы продолжения может занимать до 64 байт и не должно содержать управляющие символы.")
 		}
 		next.HandoffGroup = group
 	}
@@ -356,7 +356,7 @@ func validClaudeWindow(w *claudeWindow) bool {
 func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, now time.Time) error {
 	a := list.find(id)
 	if a == nil {
-		return errors.New("未找到 Claude 账号")
+		return usererror.Russian("Аккаунт Claude не найден.")
 	}
 	a.CheckedAt = now.Unix()
 	email := observed.email()
@@ -487,7 +487,7 @@ func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace s
 			}
 			requestedID = list.PendingLogin
 		} else if a := list.find(requestedID); a == nil || a.Source != "managed" {
-			err = errors.New("请在普通终端管理环境的默认登录")
+			err = usererror.Russian("Управляйте входом по умолчанию в обычном терминале среды.")
 		}
 		if err == nil {
 			m.loginNotice = ""
@@ -522,7 +522,7 @@ type claudeGuestQuota struct {
 func (s *Server) readClaudeGuestQuotas(ctx context.Context, ids []string) (map[string]claudeGuestQuota, error) {
 	for _, id := range ids {
 		if !validClaudeID(id) {
-			return nil, errors.New("Claude 账号 ID 无效")
+			return nil, usererror.Russian("Недопустимый идентификатор аккаунта Claude.")
 		}
 	}
 	// s.guest bounds its output to 64 KiB. Even a large pool uses one
@@ -547,7 +547,7 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 	var empty claudeSelection
 	epoch, unlocked := s.account.access()
 	if !unlocked {
-		return empty, errors.New("Cage 已锁定，请先解锁")
+		return empty, usererror.Russian("Cage заблокирован. Разблокируйте приложение.")
 	}
 	var ids []string
 	checkDefault := false
@@ -574,7 +574,7 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if epoch.Err() != nil {
-		return empty, errors.New("Cage 已锁定，请先解锁")
+		return empty, usererror.Russian("Cage заблокирован. Разблокируйте приложение.")
 	}
 	list, err := s.loadClaudeAccounts()
 	if err != nil {

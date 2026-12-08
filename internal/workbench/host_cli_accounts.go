@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,14 +27,14 @@ func (s *Server) cliPinnedAccount() (string, error) {
 		ID string `json:"id"`
 	}
 	if json.Unmarshal(data, &record) != nil || record.ID != "" && !validClaudeID(record.ID) {
-		return "", errors.New("CLI 账号设置无效，可用 cage account use auto 恢复自动分配")
+		return "", usererror.Russian("Недопустимая настройка аккаунта CLI. Восстановите автоматическое назначение командой cage account use auto.")
 	}
 	return record.ID, nil
 }
 
 func resolveCLIAccount(list claudeAccountList, selector string) (string, error) {
 	if strings.TrimSpace(selector) == "" {
-		return "", errors.New("请提供 cage account list 中的账号编号")
+		return "", usererror.Russian("Укажите номер аккаунта из списка cage account list.")
 	}
 	// IDs and human-readable numbers remain stable across renames. Accept
 	// the zero-padded number shown by the desktop as well as the CLI spelling.
@@ -53,12 +54,12 @@ func resolveCLIAccount(list claudeAccountList, selector string) (string, error) 
 			continue
 		}
 		if id != "" {
-			return "", errors.New("有多个同名账号，请使用 cage account list 中的编号")
+			return "", usererror.Russian("Несколько аккаунтов имеют одинаковое имя. Используйте номер из списка cage account list.")
 		}
 		id = a.ID
 	}
 	if id == "" {
-		return "", errors.New("找不到该 Claude 账号，请运行 cage account list")
+		return "", usererror.Russian("Аккаунт Claude не найден. Выполните cage account list.")
 	}
 	return id, nil
 }
@@ -69,7 +70,7 @@ func namedCLIAccount(list claudeAccountList, name, expectedID string) (claudeSel
 		return claudeSelection{}, err
 	}
 	if expectedID != "" && expectedID != id {
-		return claudeSelection{}, errors.New("这个名称对应的账号已变化，请核对 cage account list 后重试")
+		return claudeSelection{}, usererror.Russian("Аккаунт с этим именем изменился. Сверьтесь со списком cage account list и повторите попытку.")
 	}
 	return list.explicitCodeAccount(id)
 }
@@ -159,7 +160,7 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 			}
 			a := list.find(id)
 			if a.CodeUnlinked || a.Status != "ready" {
-				return errors.New("所选 Claude Code 账号尚未登录")
+				return usererror.Russian("В выбранный аккаунт Claude Code ещё не выполнен вход.")
 			}
 		}
 		if err = s.saveCLIAccount(ctx, id, false); err != nil {
@@ -244,7 +245,7 @@ func (s *Server) bindCLILogin(ctx context.Context, subject string) error {
 	}
 	a := list.bySubject(subject)
 	if a == nil || a.CodeUnlinked || a.Status != "ready" {
-		return errors.New("Claude 已授权，但该身份尚未登记为可用的 Code 账号")
+		return usererror.Russian("Claude авторизован, но этот аккаунт ещё не зарегистрирован как доступный для Code.")
 	}
 	for _, entry := range list.Accounts {
 		if entry.Enabled && entry.Status == "ready" && !entry.CodeUnlinked {

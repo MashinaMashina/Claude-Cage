@@ -5,7 +5,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/klauspost/compress/gzip"
 )
 
@@ -87,10 +87,10 @@ func (u *tokenUsageService) load() (tokenUsageState, error) {
 		return state, nil
 	}
 	if err != nil {
-		return state, errors.New("无法读取本地用量统计")
+		return state, usererror.Russian("Не удалось прочитать локальную статистику использования.")
 	}
 	if json.Unmarshal(data, &state) != nil {
-		return state, errors.New("本地用量统计格式无效，原文件已保留")
+		return state, usererror.Russian("Недопустимый формат локальной статистики. Исходный файл сохранён.")
 	}
 	return state, nil
 }
@@ -166,7 +166,7 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 	switch input.Action {
 	case "refresh":
 		if !state.Enabled {
-			requestError(w, errors.New("本地用量统计已暂停"))
+			russianRequestError(w, "Локальный сбор статистики использования приостановлен.")
 			return
 		}
 		if err = u.collect(r.Context(), &state, true); err != nil {
@@ -175,7 +175,7 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 		}
 	case "configure":
 		if input.Enabled == nil {
-			requestError(w, errors.New("请选择是否启用本地统计"))
+			russianRequestError(w, "Укажите, нужно ли включить локальный сбор статистики.")
 			return
 		}
 		state.Enabled = *input.Enabled
@@ -185,7 +185,7 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 		state.Cutoff = float64(time.Now().UnixMilli()) / 1000
 		state.Snapshot = tokenUsageSnapshot{Version: 1, Days: []tokenUsageDay{}}
 		if err = writePrivate(u.file, state); err != nil {
-			requestError(w, errors.New("清除起点未保存，请重试"))
+			russianRequestError(w, "Не удалось сохранить точку начала нового подсчёта. Повторите попытку.")
 			return
 		}
 		if err = u.collect(r.Context(), &state, false); err != nil {
@@ -193,11 +193,11 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		http.Error(w, "未知用量统计操作", http.StatusBadRequest)
+		russianHTTPError(w, "Неизвестная операция со статистикой использования.", http.StatusBadRequest)
 		return
 	}
 	if err = writePrivate(u.file, state); err != nil {
-		requestError(w, errors.New("用量统计尚未保存，请重试"))
+		russianRequestError(w, "Статистика использования ещё не сохранена. Повторите попытку.")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -206,7 +206,7 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 
 func (u *tokenUsageService) collect(ctx context.Context, state *tokenUsageState, scan bool) error {
 	if !u.available() {
-		return errors.New("请先启动环境并完成组件更新，再刷新统计")
+		return usererror.Russian("Запустите среду и обновите её компоненты перед обновлением статистики.")
 	}
 	probe := u.probe
 	if probe == nil {
@@ -216,19 +216,19 @@ func (u *tokenUsageService) collect(ctx context.Context, state *tokenUsageState,
 	}
 	snapshot, err := probe(ctx, state.Cutoff, scan)
 	if err != nil {
-		return errors.New("暂时无法读取 Claude Code 用量，已保存的统计仍然保留")
+		return usererror.Russian("Статистика использования Claude Code временно недоступна. Сохранённые данные не изменились.")
 	}
 	if snapshot.Version != 1 || snapshot.Days == nil {
-		return errors.New("用量记录格式暂不支持，已保存的统计仍然保留")
+		return usererror.Russian("Формат записей об использовании пока не поддерживается. Сохранённая статистика не изменилась.")
 	}
 	for _, d := range snapshot.Days {
 		switch d.Client {
 		case "", "unknown", "terminal", "desktop_code", "cowork", "ide", "automation", "remote", "other":
 		default:
-			return errors.New("运行入口记录校验失败，已保存的统计仍然保留")
+			return usererror.Russian("Проверка записи о запуске не прошла. Сохранённая статистика не изменилась.")
 		}
 		if _, e := time.Parse("2006-01-02", d.Date); e != nil || d.Input < 0 || d.Output < 0 || d.Read < 0 || d.Write < 0 || d.Requests < 0 || len(d.Model) > 128 || !(d.Source == "unknown" || validClaudeGuestID(d.Source)) {
-			return errors.New("用量记录校验失败，已保存的统计仍然保留")
+			return usererror.Russian("Проверка записи об использовании не прошла. Сохранённая статистика не изменилась.")
 		}
 	}
 	state.Snapshot = snapshot

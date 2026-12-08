@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 )
 
@@ -72,7 +73,7 @@ func (s *Server) openProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Workspace == "" {
-		http.Error(w, "请选择项目文件夹", 400)
+		russianHTTPError(w, "Выберите папку проекта.", 400)
 		return
 	}
 	if !s.lockProjectOperation(r.Context()) {
@@ -85,7 +86,7 @@ func (s *Server) openProject(w http.ResponseWriter, r *http.Request) {
 	ready, closing, preferences := s.ready, s.closing, s.preferences
 	s.mu.Unlock()
 	if closing || !ready || s.busy() {
-		http.Error(w, "环境尚未就绪或正在处理其他操作，请稍后重试", 409)
+		russianHTTPError(w, "Среда ещё не готова или занята другой операцией. Повторите попытку позже.", 409)
 		return
 	}
 	workspace, err := s.connectProject(input.Workspace, input.Add)
@@ -233,7 +234,7 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	// this explicitly authorized path, without changing other projects' mounts.
 	prepared, err := s.guest(ctx, prepareProjectMountCommand(quoted))
 	if err != nil {
-		return errors.New("无法在 Cage 中准备项目目录")
+		return usererror.Russian("Не удалось подготовить каталог проекта в Cage.")
 	}
 	// 挂载与 SFTP 服务使用同一组客机 UID/GID：客机工具把文件 chown 给自己时，宿主视为属主不变。
 	owner := parseGuestOwner(prepared)
@@ -268,10 +269,10 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 		select {
 		case <-ctx.Done():
 			share.close()
-			return errors.New("项目文件夹连接超时，原有环境与会话保持运行")
+			return usererror.Russian("Подключение папки проекта не завершилось вовремя. Среда и сессии продолжают работать.")
 		case <-share.done:
 			share.close()
-			return errors.New("项目文件夹未能连接，原有环境与会话保持运行")
+			return usererror.Russian("Не удалось подключить папку проекта. Среда и сессии продолжают работать.")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -347,14 +348,14 @@ func (s *Server) refreshProjectFiles(w http.ResponseWriter, r *http.Request) {
 	ready, closing := s.ready, s.closing
 	s.mu.Unlock()
 	if closing || !ready {
-		http.Error(w, "环境尚未就绪，请稍后重试", 409)
+		russianHTTPError(w, "Среда ещё не готова. Повторите попытку позже.", 409)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	// Unused directory entries and inodes of every filesystem; nothing is lost.
 	if _, err := s.guest(ctx, "echo 2 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null"); err != nil {
-		http.Error(w, "项目文件未能刷新，请稍后重试", 502)
+		russianHTTPError(w, "Не удалось обновить список файлов проекта. Повторите попытку позже.", 502)
 		return
 	}
 	jsonReply(w, map[string]bool{"refreshed": true})
@@ -443,7 +444,7 @@ func (s *Server) projectWorkspace(path string) (string, error) {
 			return validateWorkspace(path, s.profile)
 		}
 	}
-	return "", errors.New("请先通过打开项目添加该文件夹")
+	return "", usererror.Russian("Сначала добавьте папку через команду открытия проекта.")
 }
 
 func (s *Server) rememberSharedProject(path string) error {

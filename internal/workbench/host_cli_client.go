@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
 )
@@ -50,7 +51,7 @@ func cliCall(ctx context.Context, c *controllerClient, method, path string, in, 
 
 func waitCLIJob(ctx context.Context, c *controllerClient, job Job, allowOffline bool) error {
 	if job.ID == "" {
-		return errors.New("后台没有返回环境任务编号")
+		return usererror.Russian("Бэкенд не вернул идентификатор задачи среды.")
 	}
 	for job.Running {
 		select {
@@ -63,12 +64,12 @@ func waitCLIJob(ctx context.Context, c *controllerClient, job Job, allowOffline 
 			return err
 		}
 		if next.ID != job.ID {
-			return errors.New("后台任务已被替换，请检查环境状态")
+			return usererror.Russian("Задача бэкенда была заменена. Проверьте состояние среды.")
 		}
 		job = next
 	}
 	if job.Canceled || job.SupersededBy != "" {
-		return errors.New("环境任务已取消或被替换")
+		return usererror.Russian("Задача среды отменена или заменена.")
 	}
 	if job.Error != "" && !(allowOffline && job.NetworkCheckFailed) {
 		return errors.New(job.Error)
@@ -119,7 +120,7 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	case "darwin":
 		bundle := filepath.Dir(filepath.Dir(dir))
 		if filepath.Ext(bundle) != ".app" {
-			return errors.New("请使用 Cage.app 自带的终端命令打开工作台")
+			return usererror.Russian("Откройте рабочее пространство терминальной командой из Cage.app.")
 		}
 		command = "/usr/bin/open"
 		args = []string{"-a", bundle}
@@ -135,7 +136,7 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 		}
 	}
 	if _, err = os.Stat(command); err != nil {
-		return errors.New("无法找到随 Cage 安装的桌面窗口")
+		return usererror.Russian("Не удалось найти установленное окно Cage.")
 	}
 	return startDetached(windowVisible, func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
@@ -170,7 +171,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 				return err
 			}
 			if view.Mode == "remote" || view.Candidate != nil && view.Candidate.Mode != "local" {
-				return errors.New("Cage 窗口正在使用远程环境。请切换到本机环境后重试此命令。")
+				return usererror.Russian("Окно Cage подключено к удалённой среде. Переключитесь на локальную среду и повторите команду.")
 			}
 			if view.Mode == "local" && view.State.State == "connected" {
 				// A hidden window may still point at the controller replaced by
@@ -222,7 +223,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return errors.New("Cage 本机窗口未就绪。请在 Cage 中打开本机环境后重试。")
+				return usererror.Russian("Локальное окно Cage ещё не готово. Откройте локальную среду в Cage и повторите попытку.")
 			}
 			return ctx.Err()
 		case <-tick.C:
@@ -353,7 +354,7 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 		return err
 	}
 	if !view.Known {
-		return errors.New("无法确认本机环境的状态，请在 Cage 工作台检查后重试")
+		return usererror.Russian("Не удалось определить состояние локальной среды. Проверьте его в рабочем пространстве Cage и повторите попытку.")
 	}
 	if view.Busy || view.Running || view.LiveTerminals > 0 {
 		if _, err = cliWaitAccess(ctx, c, config, interactive, false, stderr); err != nil {
@@ -368,7 +369,7 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 		}
 	}
 	if !view.Known || view.Busy || view.Running || view.LiveTerminals != 0 {
-		return errors.New("本机仍有任务或虚拟机在运行，请查看停止结果")
+		return usererror.Russian("Локальные задачи или виртуальная машина всё ещё работают. Проверьте результат остановки.")
 	}
 	return c.releaseLocal(ctx, view.DesktopLocalStatus, false)
 }
@@ -396,7 +397,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	var selector, name string
 	if action == "run-by-name" {
 		if len(args) == 0 || !cagecmd.ValidAccountName(args[0]) {
-			return 2, errors.New("用法：cage <账号名称> [Claude 参数]")
+			return 2, usererror.Russian("Использование: cage <имя аккаунта> [параметры Claude]")
 		}
 		name, args = args[0], args[1:]
 	}
@@ -414,7 +415,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 				args = args[1:]
 			}
 		default:
-			return 2, errors.New("用法：cage account list | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <新名称>")
+			return 2, usererror.Russian("Использование: cage account list | use <аккаунт или auto> | run <аккаунт> [--] [параметры Claude] | rename <аккаунт> <новое имя>")
 		}
 	}
 	profile := filepath.Dir(config)
@@ -502,7 +503,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		}
 		selector = resolved.String()
 		if !validClaudeID(selector) {
-			return 1, errors.New("后台未能确认这个名称对应的账号")
+			return 1, usererror.Russian("Бэкенд не смог подтвердить аккаунт с этим именем.")
 		}
 		if !status.Ready {
 			status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
@@ -535,7 +536,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 		if !status.Ready || action == "start" && !status.Running {
-			return 1, errors.New("环境尚未就绪，请在 Cage 工作台查看启动详情")
+			return 1, usererror.Russian("Среда ещё не готова. Посмотрите сведения о запуске в рабочем пространстве Cage.")
 		}
 	}
 	if action == "start" {
@@ -639,11 +640,11 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 			if ctx.Err() != nil {
 				return 1, ctx.Err()
 			}
-			return 1, errors.New("Cage 终端连接已断开，或工作台已锁定")
+			return 1, usererror.Russian("Подключение терминала Cage прервано или рабочее пространство заблокировано.")
 		}
 		if kind == websocket.BinaryMessage {
 			if len(data) == 0 {
-				return 1, errors.New("无效的 Cage 终端数据")
+				return 1, usererror.Russian("Недопустимые данные терминала Cage.")
 			}
 			dst := stdout
 			chunk := data[1:]
@@ -658,7 +659,7 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 					chunk = display.filter(chunk, data[0] == 'h')
 				}
 			default:
-				return 1, errors.New("未知的 Cage 输出通道")
+				return 1, usererror.Russian("Неизвестный канал вывода Cage.")
 			}
 			if _, err = dst.Write(chunk); err != nil {
 				return 1, err
@@ -686,11 +687,11 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 			select {
 			case inputAck <- struct{}{}:
 			default:
-				return 1, errors.New("重复的终端输入确认")
+				return 1, usererror.Russian("Повторное подтверждение ввода терминала.")
 			}
 		case "ready", "terminal":
 			if inputStarted {
-				return 1, errors.New("重复的终端启动响应")
+				return 1, usererror.Russian("Повторный ответ о запуске терминала.")
 			}
 			inputStarted = true
 			if e.Type == "terminal" && console != nil {

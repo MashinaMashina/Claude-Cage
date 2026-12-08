@@ -28,7 +28,7 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                     else {
                         NSWorkspace.shared.requestAuthorization(to: .replaceFile) { authorization, _ in
                             DispatchQueue.main.async {
-                                guard let authorization else { self.finishBeforeCommit("未获得安装权限，原应用已保留"); return }
+                                guard let authorization else { self.finishBeforeCommit("Нет разрешения на установку. Прежняя версия сохранена."); return }
                                 self.manager = FileManager(authorization: authorization)
                                 self.prepare()
                             }
@@ -39,41 +39,41 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
         }
     }
     private func readPlan() throws {
-        guard CommandLine.arguments.count == 2 else { throw CageUpdateError("安装任务无效") }
+        guard CommandLine.arguments.count == 2 else { throw CageUpdateError("Недопустимое задание на установку.") }
         let location = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
         let directory = location.deletingLastPathComponent()
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              ((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o077 == 0 else { throw CageUpdateError("安装任务目录权限无效") }
+              ((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o077 == 0 else { throw CageUpdateError("Недопустимые права доступа к каталогу установки.") }
         let data = try Data(contentsOf: location)
-        guard data.count <= 16384 else { throw CageUpdateError("安装任务过大") }
+        guard data.count <= 16384 else { throw CageUpdateError("Задание на установку слишком велико.") }
         plan = try JSONDecoder().decode(CageUpdatePlan.self, from: data)
-        guard CageUpdateProcess.isNativeParent(plan.parentPID, target: URL(fileURLWithPath: plan.target)) else { throw CageUpdateError("安装任务不属于当前 Cage 应用") }
+        guard CageUpdateProcess.isNativeParent(plan.parentPID, target: URL(fileURLWithPath: plan.target)) else { throw CageUpdateError("Задание на установку относится к другому экземпляру Cage.") }
         let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         let expectedTeam: String
         if plan.unsignedSource {
-            guard plan.team == cageOfficialAppleTeamID else { throw CageUpdateError("安装任务发布者不匹配") }
+            guard plan.team == cageOfficialAppleTeamID else { throw CageUpdateError("Издатель задания на установку не совпадает с ожидаемым.") }
             expectedTeam = cageOfficialAppleTeamID
         } else {
             let ownTeam = try CageUpdateFiles.signingInfo(selfURL, bundle: false, currentApp: true)
-            guard ownTeam == plan.team else { throw CageUpdateError("安装任务路径或签名不匹配") }
+            guard ownTeam == plan.team else { throw CageUpdateError("Путь или подпись задания на установку не совпадают с ожидаемыми.") }
             expectedTeam = ownTeam
         }
         guard URL(fileURLWithPath: plan.candidate).resolvingSymlinksInPath().path == directory.appendingPathComponent("Cage.app").path,
               plan.backup == directory.appendingPathComponent("previous.app").path,
               plan.resultPath == directory.deletingLastPathComponent().appendingPathComponent("last-result.json").path,
-              selfURL.deletingLastPathComponent() == directory else { throw CageUpdateError("安装任务路径或签名不匹配") }
+              selfURL.deletingLastPathComponent() == directory else { throw CageUpdateError("Путь или подпись задания на установку не совпадают с ожидаемыми.") }
         let target = URL(fileURLWithPath: plan.target)
-        guard target == target.resolvingSymlinksInPath(), target.pathExtension == "app", !target.path.hasPrefix("/Volumes/") else { throw CageUpdateError("安装位置不支持自动更新") }
+        guard target == target.resolvingSymlinksInPath(), target.pathExtension == "app", !target.path.hasPrefix("/Volumes/") else { throw CageUpdateError("Этот каталог установки не поддерживает автоматическое обновление.") }
         if plan.unsignedSource {
-            guard CageUpdateFiles.isInstalledApplicationsPath(target) else { throw CageUpdateError("安装位置不支持自动切换为官方签名版本") }
+            guard CageUpdateFiles.isInstalledApplicationsPath(target) else { throw CageUpdateError("В этом каталоге нельзя автоматически перейти на официально подписанную версию.") }
             try CageUpdateFiles.verifyUnsignedAppIdentity(target)
         } else {
             _ = try CageUpdateFiles.signingInfo(target, bundle: true, expectedTeam: expectedTeam, currentApp: true)
         }
         try verifyCandidate(URL(fileURLWithPath: plan.candidate))
         let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: target.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
-        guard let current = info?["CageVersion"] as? String, CageUpdateVersion.isNewer(plan.version, than: current) else { throw CageUpdateError("更新版本必须高于当前安装版本") }
+        guard let current = info?["CageVersion"] as? String, CageUpdateVersion.isNewer(plan.version, than: current) else { throw CageUpdateError("Версия обновления должна быть новее установленной.") }
         originalVersion = current
         installLocks = [try CageUpdateLock.installer(for: target), try CageUpdateLock.installer(for: URL(fileURLWithPath: plan.candidate)),
                         try CageUpdateLock.profile(directory.deletingLastPathComponent(), installing: true)]
@@ -96,13 +96,13 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                 if self.plan.requiresCommitReceipt { self.send(["status": "committed"]) }
                 // NSRunningApplication.isTerminated does not refresh reliably in
                 // an accessory helper without KVO; reparenting is kernel-atomic.
-                guard CageUpdateFiles.waitForParentExit(self.plan.parentPID, timeout: 90) else { throw CageUpdateError("Cage 尚未退出，更新未安装") }
+                guard CageUpdateFiles.waitForParentExit(self.plan.parentPID, timeout: 90) else { throw CageUpdateError("Cage ещё работает. Обновление не установлено.") }
                 let target = URL(fileURLWithPath: self.plan.target)
                 let windows: CageUpdateLock
                 do { windows = try CageUpdateLock(directory: target) }
                 catch { self.record(success: false, message: error.localizedDescription); self.exitHelper(); return }
                 if CageUpdateProcess.hasOtherWindow(target) {
-                    self.record(success: false, message: "另一个 Cage 工作台仍在运行，原应用已保留。请退出后重试更新。")
+                    self.record(success: false, message: "Другое окно Cage ещё работает. Прежняя версия сохранена. Закройте Cage и повторите обновление.")
                     self.exitHelper(); return
                 }
                 try withExtendedLifetime(windows) { try self.replace() }
@@ -114,7 +114,7 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                 } else if self.committed {
                     // The original App is still running and nothing was
                     // replaced. Reopening it here would start a second instance.
-                    self.record(success: false, message: error.localizedDescription + "。原应用已保留")
+                    self.record(success: false, message: error.localizedDescription + ". Прежняя версия сохранена.")
                     self.exitHelper()
                 } else {
                     self.finishBeforeCommit(error.localizedDescription)
@@ -158,9 +158,9 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
         var environment = CageProfile.relaunchEnvironment(); environment["CAGE_UPDATE_CONFIRMATION"] = token
         configuration.environment = environment
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: plan.target), configuration: configuration) { app, error in
-            guard error == nil, let app else { self.recover("新版本未能启动，正在恢复原应用"); return }
+            guard error == nil, let app else { self.recover("Не удалось запустить новую версию. Восстанавливается прежняя версия."); return }
             guard CageUpdateProcess.executable(app.processIdentifier)?.path == URL(fileURLWithPath: self.plan.target).appendingPathComponent("Contents/MacOS/Cage").path else {
-                self.recover("新版本未从本次安装目录启动，正在恢复原应用"); return
+                self.recover("Новая версия запустилась из другого каталога. Восстанавливается прежняя версия."); return
             }
             let monitor = CageUpdateProcessMonitor(pid: app.processIdentifier)
             let acknowledgement = URL(fileURLWithPath: self.plan.resultPath).deletingLastPathComponent().appendingPathComponent("launch-\(token).json")
@@ -170,15 +170,15 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                     if let data = try? Data(contentsOf: acknowledgement), data.count < 1024,
                        let value = try? JSONSerialization.jsonObject(with: data) as? [String: String], value["version"] == self.plan.version {
                         try? FileManager.default.removeItem(at: acknowledgement)
-                        self.record(success: true, message: "Cage 已更新至 \(self.plan.version)")
+                        self.record(success: true, message: "Cage обновлён до версии \(self.plan.version)")
                         self.cleanSuccessfulTask(); self.exitHelper(); return
                     }
                     Thread.sleep(forTimeInterval: 0.2)
                 }
                 DispatchQueue.main.async { _ = app.terminate() }
-                if monitor.waitForExit(timeout: 10) { self.recover("新版本工作台未能就绪，正在恢复原应用") }
+                if monitor.waitForExit(timeout: 10) { self.recover("Рабочее пространство новой версии не открылось. Восстанавливается прежняя версия.") }
                 else {
-                    self.record(success: false, message: "新版本未确认就绪，请退出 Cage 后重试；原应用备份已保留")
+                    self.record(success: false, message: "Готовность новой версии не подтверждена. Закройте Cage и повторите попытку. Резервная копия прежней версии сохранена.")
                     self.exitHelper()
                 }
             }
@@ -198,25 +198,25 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                     let control = backup.appendingPathComponent("Contents/Resources/cage")
                     let handoffData = try CageUpdateFiles.run(control.path, ["prepare-update", "--json"], timeout: 90)
                     guard let handoff = try JSONSerialization.jsonObject(with: handoffData) as? [String: Any], handoff["status"] as? String == "prepared" else {
-                        throw CageUpdateError("新版本后台尚未安全退出，原应用备份已保留")
+                        throw CageUpdateError("Бэкенд новой версии ещё не завершил работу. Резервная копия прежней версии сохранена.")
                     }
                     if !originalIntact { try self.restoreOriginal() }
                     try CageUpdateFiles.verifyInstalledOriginal(target, version: self.originalVersion, team: self.plan.team, unsignedSource: self.plan.unsignedSource)
-                    message += "。已恢复原应用，可稍后重试"
-                } else { message += "。原应用已保留" }
+                    message += ". Прежняя версия восстановлена. Повторите попытку позже."
+                } else { message += ". Прежняя версия сохранена." }
                 canOpen = true
-            } catch { message += "。自动恢复未完成，未启动未经验证的应用。备份位置：\(backup.path)" }
+            } catch { message += ". Автоматическое восстановление не завершилось. Непроверенное приложение не было запущено. Резервная копия: \(backup.path)." }
             self.record(success: false, message: message)
             DispatchQueue.main.async {
                 guard canOpen else {
-                    let alert = NSAlert(); alert.messageText = "Cage 更新与自动恢复未完成"; alert.informativeText = message; alert.runModal()
+                    let alert = NSAlert(); alert.messageText = "Не удалось завершить обновление и восстановление Cage"; alert.informativeText = message; alert.runModal()
                     self.exitHelper(); return
                 }
                 self.installLocks.removeAll()
                 let configuration = NSWorkspace.OpenConfiguration(); configuration.activates = true; configuration.createsNewApplicationInstance = true; configuration.environment = CageProfile.relaunchEnvironment()
                 NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: self.plan.target), configuration: configuration) { app, _ in
                     if app == nil {
-                        let alert = NSAlert(); alert.messageText = "Cage 更新未完成"; alert.informativeText = message; alert.runModal()
+                        let alert = NSAlert(); alert.messageText = "Не удалось завершить обновление Cage"; alert.informativeText = message; alert.runModal()
                     }
                     self.exitHelper()
                 }

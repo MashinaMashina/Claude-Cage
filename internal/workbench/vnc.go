@@ -42,12 +42,12 @@ func (s *Server) vnc(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := environment.State(r.Context())
 	if err != nil || !state.Ready {
-		http.Error(w, "容器画面连接尚未就绪", 409)
+		russianHTTPError(w, "Подключение к экрану контейнера ещё не готово.", 409)
 		return
 	}
 	remote, e := (&net.Dialer{Timeout: 6 * time.Second}).DialContext(r.Context(), "tcp", state.VNCAddress)
 	if e != nil {
-		http.Error(w, "画面连接暂时不可用", 502)
+		russianHTTPError(w, "Подключение к экрану временно недоступно.", 502)
 		return
 	}
 	defer remote.Close()
@@ -61,18 +61,18 @@ func (s *Server) streamVNCOverSSH(w http.ResponseWriter, r *http.Request, args .
 	cmd.WaitDelay = 2 * time.Second
 	reader, err := cmd.StdoutPipe()
 	if err != nil {
-		http.Error(w, "无法连接应用画面", 502)
+		russianHTTPError(w, "Не удалось подключиться к экрану приложения.", 502)
 		return
 	}
 	defer reader.Close()
 	writer, err := cmd.StdinPipe()
 	if err != nil {
-		http.Error(w, "无法连接应用画面", 502)
+		russianHTTPError(w, "Не удалось подключиться к экрану приложения.", 502)
 		return
 	}
 	defer writer.Close()
 	if err = cmd.Start(); err != nil {
-		http.Error(w, "无法连接应用画面", 502)
+		russianHTTPError(w, "Не удалось подключиться к экрану приложения.", 502)
 		return
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()

@@ -14,6 +14,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
@@ -71,10 +72,10 @@ func (s *Server) abandonedVMRunning(ctx context.Context, name string) (bool, err
 func (s *Server) setAsideAbandonedEnvironment() (string, error) {
 	system := s.abandonedEnvironmentSystem()
 	if system == "" {
-		return "", errors.New("没有需要保留的旧 Ubuntu 环境")
+		return "", usererror.Russian("Нет прежней среды Ubuntu для сохранения.")
 	}
 	stateDir := filepath.Join(s.profile, "state")
-	s.setMessage("正在停止旧 Ubuntu 环境…")
+	s.setMessage("Остановка прежней среды Ubuntu…")
 	if err := s.hookStopEnv(); err != nil {
 		return "", fmt.Errorf("停止旧 Ubuntu 环境失败，未做任何改动：%w", err)
 	}

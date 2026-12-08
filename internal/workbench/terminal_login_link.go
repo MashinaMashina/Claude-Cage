@@ -37,7 +37,7 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !claudeAuthorizationURL(input.URL) {
-		http.Error(w, "请选择 Claude 官方授权链接", 400)
+		russianHTTPError(w, "Выберите официальную ссылку авторизации Claude.", 400)
 		return
 	}
 	terminal := s.terminals.get(r.PathValue("id"))
@@ -48,14 +48,14 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	terminal.loginLinkMu.Lock()
 	defer terminal.loginLinkMu.Unlock()
 	if !terminal.ownsConversation() {
-		http.Error(w, "登录终端已关闭，请重新发起登录", 409)
+		russianHTTPError(w, "Терминал входа закрыт. Запустите вход снова.", 409)
 		return
 	}
 	s.mu.Lock()
 	ready, token := s.ready, s.credentials.Token
 	s.mu.Unlock()
 	if !ready {
-		http.Error(w, "请先启动工作环境", 409)
+		russianHTTPError(w, "Сначала запустите рабочую среду.", 409)
 		return
 	}
 
@@ -126,7 +126,7 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		ID string `json:"id"`
 	}
 	if err != nil || json.Unmarshal(data, &tab) != nil || tab.ID == "" {
-		http.Error(w, "Cage 浏览器未能打开授权页，请检查浏览器连接并重试", 502)
+		russianHTTPError(w, "Браузер Cage не смог открыть страницу авторизации. Проверьте подключение к браузеру и повторите попытку.", 502)
 		return
 	}
 	terminal.mu.Lock()

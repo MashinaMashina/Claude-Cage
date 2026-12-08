@@ -9,7 +9,7 @@ class WorkbenchUnreachable extends Error {}
 async function responseError(response, path, method = "GET") {
   const body = await response.text();
   const error = new Error(
-    httpErrorMessage(path, response.status, body, response.headers.get("Content-Type") || "", method, translate),
+    httpErrorMessage(path, response.status, body, response.headers.get("Content-Type") || "", method, translate, response.headers.get("Content-Language") || ""),
   );
   error.status = response.status;
   // Plugin page calls answer with a JSON-RPC error code and message.
@@ -96,7 +96,7 @@ export async function uploadFile(path, file, { signal, onProgress } = {}) {
       cleanup();
       if (request.status === 423) window.dispatchEvent(new Event("cage-account-locked"));
       if (request.status !== 200) {
-        const error = new Error(httpErrorMessage(path, request.status, request.responseText, request.getResponseHeader("Content-Type") || "", "POST", translate));
+        const error = new Error(httpErrorMessage(path, request.status, request.responseText, request.getResponseHeader("Content-Type") || "", "POST", translate, request.getResponseHeader("Content-Language") || ""));
         error.status = request.status; reject(error); return;
       }
       try { assertConnection(connection); }

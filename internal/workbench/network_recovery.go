@@ -182,7 +182,7 @@ func (s *Server) runNetworkRecovery(expected networkRecovery, recheck func() err
 	if err := s.operationContext().Err(); err != nil {
 		return err
 	}
-	s.setMessage("正在重新检查环境与出口，通过后自动恢复联网…")
+	s.setMessage("Повторная проверка среды и внешнего IP. Доступ в интернет восстановится после успешной проверки…")
 	err = recheck()
 	return s.finishNetworkRecovery(expected, err)
 }

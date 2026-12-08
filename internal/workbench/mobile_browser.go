@@ -271,13 +271,13 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 	}
 	if input.After != "" || input.Profile != "" || (op != "open" && input.ID != "") ||
 		(input.ReturnFrame && op != "action") {
-		http.Error(w, "图形会话请求无效", 400)
+		russianHTTPError(w, "Не удалось открыть удалённый экран. Запрос недействителен.", 400)
 		return
 	}
 	if r.URL.RawQuery != "" {
 		after, ok := mobilelink.FrameAfter(r.URL.RawQuery)
 		if !ok || op != "frame" {
-			http.Error(w, "画面请求无效", 400)
+			russianHTTPError(w, "Некорректный запрос кадра", 400)
 			return
 		}
 		input.After = after
@@ -286,11 +286,11 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		input.ID = r.PathValue("id")
 	}
 	if !mobileID(input.ID) {
-		http.Error(w, "手机会话编号无效", 400)
+		russianHTTPError(w, "Некорректный номер мобильного сеанса", 400)
 		return
 	}
 	if !input.valid(surface, op) {
-		http.Error(w, "操作参数或画面尺寸无效", 400)
+		russianHTTPError(w, "Некорректные параметры действия или размеры кадра", 400)
 		return
 	}
 	defaultHome := op == "open" && surface == phoneBrowser && input.URL == ""
@@ -326,7 +326,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 	}
 	if !s.phoneSurfaceNetwork(r.Context()) {
 		s.retirePhoneSurfaceState(state, surface, b)
-		http.Error(w, "请在电脑启动 Cage，并确保网络检查已放行。", 409)
+		russianHTTPError(w, "Запустите Cage на компьютере и убедитесь, что проверка сети разрешила доступ в интернет.", 409)
 		return
 	}
 	if op == "open" && b != nil {
@@ -347,7 +347,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 			release, err := s.acquireDesktopView()
 			if err != nil {
 				s.retirePhoneSurfaceState(state, surface, b)
-				http.Error(w, "无法恢复 Claude Desktop 画面，请重新打开", http.StatusBadGateway)
+				russianHTTPError(w, "Не удалось восстановить изображение Claude Desktop. Откройте его снова", http.StatusBadGateway)
 				return
 			}
 			b.releaseDisplay = release
@@ -361,21 +361,21 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		job := s.jobs.snapshot()
 		if b.startJob != "" && job.ID == b.startJob && !job.Running && job.Error != "" {
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, "电脑上的 Claude Desktop 未能启动，请在电脑上查看操作详情", 502)
+			russianHTTPError(w, "Claude Desktop не запустился. Проверьте статус на компьютере", 502)
 			return
 		}
 		if b.startJob != "" && job.ID == b.startJob && job.Running && time.Now().Before(b.readyUntil) {
-			http.Error(w, "正在打开电脑上的 Claude Desktop", http.StatusTooEarly)
+			russianHTTPError(w, "Открытие Claude Desktop на компьютере", http.StatusTooEarly)
 			return
 		}
 		_, status, err := s.phoneSurfaceGuest(ctx, surface, b.token, "open", b.openInput)
 		if err != nil || status != 200 {
 			if err == nil && desktopPreparing(status) && time.Now().Before(b.readyUntil) {
-				http.Error(w, "正在打开 Claude Desktop", http.StatusTooEarly)
+				russianHTTPError(w, "Открытие Claude Desktop", http.StatusTooEarly)
 				return
 			}
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, "无法连接电脑上的 Claude Desktop，请重新打开", 502)
+			russianHTTPError(w, "Не удалось подключиться к Claude Desktop на компьютере. Откройте его снова", 502)
 			return
 		}
 		b.startJob, b.openInput = "", phoneSurfaceInput{}
@@ -404,7 +404,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		// start job could never succeed, so say so instead of queueing it.
 		if !s.hasDefaultDesktop() {
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, "请在电脑的「新建 Desktop」中选择「恢复默认 Desktop」，然后从手机重试", http.StatusConflict)
+			russianHTTPError(w, "На компьютере выберите «Восстановить основной Desktop» в меню создания Desktop и повторите попытку с телефона", http.StatusConflict)
 			return
 		}
 		job := s.jobs.snapshot()
@@ -414,7 +414,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		}
 		if err != nil {
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeAppError(w, err, http.StatusConflict)
 			return
 		}
 		b.startJob, b.openInput = job.ID, input
@@ -428,13 +428,13 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 			return
 		}
 		if op == "frame" {
-			http.Error(w, "正在等待 Claude Desktop 窗口", http.StatusTooEarly)
+			russianHTTPError(w, "Ожидание окна Claude Desktop", http.StatusTooEarly)
 			return
 		}
 	}
 	if (op == "frame" || input.ReturnFrame) && status == 200 && !s.phoneSurfaceNetwork(ctx) {
 		s.retirePhoneSurfaceState(state, surface, b)
-		http.Error(w, "电脑上的 Cage 网络检查已暂停", 409)
+		russianHTTPError(w, "Cage на компьютере ограничил доступ к сети. Откройте «Проверку сети и изоляции».", 409)
 		return
 	}
 	if err != nil || status != 200 {
@@ -442,12 +442,12 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 			s.retirePhoneSurfaceState(state, surface, b)
 		}
 		if surface == phoneBrowser && status == http.StatusTooEarly {
-			http.Error(w, "正在启动客机浏览器", status)
+			russianHTTPError(w, "Запуск браузера в виртуальной машине", status)
 			return
 		}
 		if surface == phoneBrowser && (op == "open" || op == "frame") && status == http.StatusServiceUnavailable {
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, "客机浏览器暂时无法启动，请稍后重新打开；若仍失败，请在电脑 Cage 中检查并更新客机组件。", status)
+			russianHTTPError(w, "Браузер в виртуальной машине пока не запустился. Повторите попытку позже. Если ошибка повторится, проверьте и обновите компоненты среды Cage на компьютере.", status)
 			return
 		}
 		switch status {
@@ -462,23 +462,23 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 			}
 		case 409:
 			if surface == phoneDesktop && op == "frame" {
-				http.Error(w, "正在等待 Claude Desktop 窗口", http.StatusTooEarly)
+				russianHTTPError(w, "Ожидание окна Claude Desktop", http.StatusTooEarly)
 				return
 			}
-			http.Error(w, "画面或焦点已变化，请查看最新画面后再操作", 409)
+			russianHTTPError(w, "На компьютере изменилось изображение или активное поле. Проверьте экран и повторите действие.", 409)
 		case 410:
 			http.Error(w, surface.label()+"会话已结束，请重新打开", 410)
 		case 404:
 			http.Error(w, "当前客机未提供"+surface.label()+"，请在电脑上更新环境", 409)
 		case 403:
-			http.Error(w, "客机拒绝此次访问", 403)
+			russianHTTPError(w, "Среда Cage отклонила запрос", 403)
 		case 426:
-			http.Error(w, "请在电脑的 Cage 中更新客机组件，再从手机打开 Claude Desktop。", http.StatusUpgradeRequired)
+			russianHTTPError(w, "Обновите компоненты среды Cage на компьютере, затем откройте Claude Desktop на телефоне.", http.StatusUpgradeRequired)
 		case 501:
 			if surface == phoneDesktop {
-				http.Error(w, "请先在电脑的 Cage 中安装 Claude Desktop，再从手机打开", 501)
+				russianHTTPError(w, "Сначала установите Claude Desktop в Cage на компьютере, затем откройте его на телефоне", 501)
 			} else {
-				http.Error(w, "请在电脑上更新 Cage 环境", 501)
+				russianHTTPError(w, "Обновите среду Cage на компьютере", 501)
 			}
 		default:
 			http.Error(w, surface.label()+"暂时不可用，请检查电脑上的环境", 502)
@@ -501,7 +501,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 	if surface == phoneBrowser && (op == "open" || op == "frame") {
 		out = bytes.TrimSpace(out)
 		if len(out) < 2 || out[0] != '{' {
-			http.Error(w, "客机返回的浏览器状态无效", 502)
+			russianHTTPError(w, "Браузер в виртуальной машине вернул неверное состояние", 502)
 			return
 		}
 		out = out[:len(out)-1]
@@ -541,7 +541,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		}
 	}
 	if (op == "frame" || input.ReturnFrame) && len(out) > 3<<20 {
-		http.Error(w, "客机画面超过传输大小限制，请重新读取", http.StatusBadGateway)
+		russianHTTPError(w, "Кадр превышает допустимый размер передачи. Обновите изображение", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -574,7 +574,7 @@ func (s *Server) servePhoneHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	s.phones.mu.Unlock()
 	if slot == nil || profile == "" {
-		http.Error(w, "请通过电脑 Cage 的二维码或配对码连接这台主机，再查看浏览历史。", http.StatusForbidden)
+		russianHTTPError(w, "Подключитесь к компьютеру по QR-коду или коду сопряжения из Cage, затем откройте историю браузера.", http.StatusForbidden)
 		return
 	}
 	epoch, _ := r.Context().Value(accountEpochKey{}).(context.Context)
@@ -589,14 +589,14 @@ func (s *Server) servePhoneHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := validBrowserHistory(&input); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAppError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.mu.Lock()
 	ready, closing, token := s.ready, s.closing, s.credentials.Token
 	s.mu.Unlock()
 	if !ready || closing {
-		http.Error(w, "请在电脑启动 Cage 后查看浏览历史。", http.StatusConflict)
+		russianHTTPError(w, "Для просмотра истории браузера запустите Cage на компьютере.", http.StatusConflict)
 		return
 	}
 	payload := phoneHistoryRequest{
@@ -611,7 +611,7 @@ func (s *Server) servePhoneHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		http.Error(w, "浏览历史请求无效", http.StatusBadRequest)
+		russianHTTPError(w, "Некорректный запрос истории браузера", http.StatusBadRequest)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -620,25 +620,25 @@ func (s *Server) servePhoneHistory(w http.ResponseWriter, r *http.Request) {
 	defer func() { stopEpoch(); stopRoom(); cancel() }()
 	response, err := s.browserClient().open(ctx, token, http.MethodPost, "/phone-browser/history", "application/json", bytes.NewReader(data), int64(len(data)), 15*time.Second)
 	if err != nil {
-		http.Error(w, "浏览历史暂时不可用，请检查电脑上的环境", http.StatusBadGateway)
+		russianHTTPError(w, "История браузера временно недоступна. Проверьте среду Cage на компьютере", http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		switch response.StatusCode {
 		case http.StatusNotFound:
-			http.Error(w, "当前客机暂不支持浏览历史，请在电脑上更新环境。", http.StatusNotFound)
+			russianHTTPError(w, "Эта версия среды не поддерживает историю браузера. Обновите среду на компьютере.", http.StatusNotFound)
 		case http.StatusBadRequest:
-			http.Error(w, "浏览历史请求无效，请检查参数后重试。", http.StatusBadRequest)
+			russianHTTPError(w, "Запрос истории браузера некорректен. Проверьте параметры и повторите попытку.", http.StatusBadRequest)
 		default:
-			http.Error(w, "浏览历史暂时不可用，请检查电脑上的环境。", http.StatusBadGateway)
+			russianHTTPError(w, "История браузера временно недоступна. Проверьте среду Cage на компьютере.", http.StatusBadGateway)
 		}
 		return
 	}
 	const limit = 1 << 20
 	out, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || len(out) > limit || !json.Valid(out) {
-		http.Error(w, "客机返回的浏览历史无效", http.StatusBadGateway)
+		russianHTTPError(w, "Браузер вернул историю в неверном формате", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

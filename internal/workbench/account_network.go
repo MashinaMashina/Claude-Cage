@@ -21,6 +21,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed account-network.sh
@@ -41,8 +42,8 @@ type accountNetworks struct {
 }
 
 var (
-	errUnsupportedAccountNetwork = errors.New("当前环境不支持这个账号出口")
-	errAccountRouteFailed        = errors.New("账号专属网络启动失败，已阻止回落到环境出口")
+	errUnsupportedAccountNetwork = usererror.Russian("Текущая среда не поддерживает выход этого аккаунта.")
+	errAccountRouteFailed        = usererror.Russian("Не удалось запустить выделенную сеть аккаунта. Переход на выход среды заблокирован.")
 )
 
 type accountRouteError struct {
@@ -465,7 +466,7 @@ func (s *Server) accountForRoute(id string) (claudeAccount, error) {
 	a := list.find(id)
 	if a == nil {
 		if list.PendingLogin != id {
-			return claudeAccount{}, errors.New("账号记录已变化，请重新选择账号")
+			return claudeAccount{}, usererror.Russian("Запись аккаунта изменилась. Выберите аккаунт снова.")
 		}
 		return claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
 	}
@@ -574,7 +575,7 @@ func (s *Server) setLoginDraftNode(id, node string) error {
 		return err
 	}
 	if id == "" || list.PendingLogin != id {
-		return errors.New("新增账号授权已结束，请刷新")
+		return usererror.Russian("Авторизация нового аккаунта завершилась. Обновите страницу.")
 	}
 	if node != "" {
 		if err := s.validateAccountNode(node); err != nil {
@@ -585,7 +586,7 @@ func (s *Server) setLoginDraftNode(id, node string) error {
 		return nil
 	}
 	if s.claudeLoginActive(id) {
-		return errors.New("已有授权正在进行，请先完成或取消")
+		return usererror.Russian("Уже идёт авторизация. Завершите или отмените её.")
 	}
 	list.PendingProxyNode = node
 	return s.saveClaudeAccounts(list)
@@ -597,7 +598,7 @@ func (s *Server) validateAccountNode(node string) error {
 		return err
 	}
 	if !validClaudeID(node) {
-		return errors.New("代理节点无效，请重新选择")
+		return usererror.Russian("Недопустимый прокси-узел. Выберите узел снова.")
 	}
 	_, err = store.NodeEndpoint(node)
 	return err
@@ -607,7 +608,7 @@ func (s *Server) validateAccountNode(node string) error {
 func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) error {
 	a := list.find(in.ID)
 	if a == nil || in.Action != "update" || !s.accountDesktopsSupported() {
-		return errors.New("当前环境不支持账号出口")
+		return usererror.Russian("Текущая среда не поддерживает отдельный выход аккаунта.")
 	}
 	node := *in.ProxyNodeID
 	if node != "" {
@@ -620,24 +621,24 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 	}
 	for _, t := range s.terminals.snapshot() {
 		if t["claude_account_id"] == a.ID && t["closed"] == false {
-			return errors.New("请先关闭该账号的终端，再切换出口")
+			return usererror.Russian("Закройте терминалы этого аккаунта перед переключением выхода.")
 		}
 	}
 	if s.mobileCLI.activeAccounts()[a.ID] > 0 {
-		return errors.New("请等待该账号的手机任务结束后再切换出口")
+		return usererror.Russian("Дождитесь завершения мобильных задач этого аккаунта перед переключением выхода.")
 	}
 	if s.vmRunning() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		stopped, err := s.accountDesktopsStopped(ctx, list, a)
 		if err != nil {
-			return errors.New("无法确认账号 Desktop 状态，暂未更改出口")
+			return usererror.Russian("Не удалось определить состояние Desktop аккаунта. Выход не изменён.")
 		}
 		if !stopped {
 			if a.BrowserProfile {
 				return errors.New("请先关闭账号浏览器和 Desktop。")
 			}
-			return errors.New("请先关闭该账号的 Desktop，再切换出口")
+			return usererror.Russian("Закройте Desktop этого аккаунта перед переключением выхода.")
 		}
 		if a.ProxyNodeID != "" {
 			if err := s.checkAccountNetworkIdle(ctx, a.ID, "无法确认账号进程状态，暂未更改出口", "该账号仍有后台进程，请结束后再切换出口"); err != nil {

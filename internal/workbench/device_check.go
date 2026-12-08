@@ -3,13 +3,13 @@ package workbench
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type deviceObservation struct {
@@ -251,7 +251,7 @@ CAGE_DEVICE_SYSTEM`
 
 func (s *Server) deviceCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的工作台中检测客机", http.StatusForbidden)
+		russianHTTPError(w, "Запустите проверку гостевой системы в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	var in struct {
@@ -261,15 +261,15 @@ func (s *Server) deviceCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Target != "browser" && in.Target != "desktop" {
-		http.Error(w, "检测对象无效", 400)
+		russianHTTPError(w, "Недопустимый объект проверки.", 400)
 		return
 	}
 	if !s.vmRunning() {
-		http.Error(w, "请先启动客机", 409)
+		russianHTTPError(w, "Сначала запустите гостевую систему.", 409)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境操作进行中，请稍后检测", 409)
+		russianHTTPError(w, "Идёт операция со средой. Повторите проверку позже.", 409)
 		return
 	}
 	defer s.op.Unlock()
@@ -347,7 +347,7 @@ func (s *Server) deviceDesktopState(ctx context.Context) (*claudeDesktopState, e
 		return nil, err
 	}
 	if json.Unmarshal(data, &state) != nil {
-		return nil, errors.New("应用状态无效")
+		return nil, usererror.Russian("Недопустимое состояние приложения.")
 	}
 	return &state, nil
 }

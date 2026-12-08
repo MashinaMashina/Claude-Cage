@@ -371,10 +371,10 @@ if __name__ == "__main__":
         if args and args[0] == "--account-id":
             result = account_opener(args[1:])
             if result == 1:
-                print("账号浏览器未能打开页面，请先打开此配置。", file=sys.stderr)
+                print("Браузер аккаунта не смог открыть страницу. Сначала откройте этот профиль.", file=sys.stderr)
             sys.exit(result)
         sys.exit(main(args[0]) if len(args) == 1 else 2)
     except (OSError, ValueError):
         if len(sys.argv) > 1 and sys.argv[1] == "--account-id":
-            print("账号浏览器未能打开页面，请先打开此配置。", file=sys.stderr)
+            print("Браузер аккаунта не смог открыть страницу. Сначала откройте этот профиль.", file=sys.stderr)
         sys.exit(1)

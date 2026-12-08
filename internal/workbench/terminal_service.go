@@ -14,16 +14,17 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const terminalLimit = 12
 
 var (
-	errTerminalsClosed  = errors.New("后台正在退出，请重新打开 Cage。")
-	errTerminalBusy     = errors.New("环境正在执行其他操作")
-	errTerminalNotReady = errors.New("环境尚未就绪或正在重启")
-	errTerminalLimit    = fmt.Errorf("最多同时运行 %d 个终端，请先关闭或归档不用的会话", terminalLimit)
-	errTerminalStart    = errors.New("无法创建终端连接")
+	errTerminalsClosed  = usererror.Russian("Бэкенд завершает работу. Откройте Cage снова.")
+	errTerminalBusy     = usererror.Russian("Среда занята другой операцией.")
+	errTerminalNotReady = usererror.Russian("Среда ещё не готова или перезапускается.")
+	errTerminalLimit    = usererror.Russian(fmt.Sprintf("Одновременно может работать до %d терминалов. Закройте или архивируйте неиспользуемые сессии.", terminalLimit))
+	errTerminalStart    = usererror.Russian("Не удалось подключить терминал.")
 )
 
 type terminalRequest struct {
@@ -135,7 +136,7 @@ func (m *terminalManager) admissionErrorLocked(previous *terminalSession) error 
 	}
 	if previous != nil {
 		if m.sessions[previous.id] != previous || !previous.replaceable() {
-			return errors.New("登录终端已关闭")
+			return usererror.Russian("Терминал входа закрыт.")
 		}
 		return nil
 	}
@@ -257,7 +258,7 @@ func (m *terminalManager) existingProfileLogin(selection claudeSelection, login 
 			return session, nil
 		}
 		if login || session.kind == "claude-login" {
-			return nil, errors.New("请先结束此账号的登录或运行中的终端，再更改登录身份")
+			return nil, usererror.Russian("Завершите вход или закройте работающие терминалы этого аккаунта, прежде чем менять данные входа.")
 		}
 	}
 	return nil, nil
@@ -311,10 +312,10 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 	}
 	defer s.op.Unlock()
 	if input.BackgroundLogin && input.Kind != "claude-login" {
-		return nil, errors.New("后台授权只能用于 Claude 登录")
+		return nil, usererror.Russian("Фоновая авторизация доступна только для входа в Claude.")
 	}
 	if input.AutoHandoff != nil && input.Kind != "claude" {
-		return nil, errors.New("只有 Claude Code 会话可选择自动接续")
+		return nil, usererror.Russian("Автоматическое продолжение доступно только для сессий Claude Code.")
 	}
 	if input.Kind == "claude" && input.sharedID == "" {
 		s.mu.Lock()
@@ -322,7 +323,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 		s.mu.Unlock()
 		explicit := input.ClaudeAccountID != "" && input.ClaudeAccountID != "auto"
 		if launcher != "claude" && (explicit || input.AutoHandoff != nil) {
-			return nil, errors.New("手选账号与自动接续需要使用官方 claude 启动命令")
+			return nil, usererror.Russian("Для выбора аккаунта и автоматического продолжения нужна официальная команда запуска claude.")
 		}
 		if explicit && input.AutoHandoff == nil {
 			disabled := false
@@ -347,7 +348,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
 	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) {
-		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
+		return nil, usererror.Russian("Прокси-узел можно выбрать только для нового аккаунта Linux.")
 	}
 	var sharedRecord *mobileRecord
 	if input.sharedID != "" {
@@ -359,10 +360,10 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		}
 		sharedRecord = record
 		if record.Switch != nil && record.Switch.Phase == "preparing" {
-			return nil, errors.New("账号交接尚未完成，请先重试或取消交接")
+			return nil, usererror.Russian("Переключение аккаунта ещё не завершилось. Повторите попытку или отмените переключение.")
 		}
 		if record.Archived || record.Deleted {
-			return nil, errors.New("此会话已归档或删除，请先从已归档会话恢复")
+			return nil, usererror.Russian("Сессия архивирована или удалена. Сначала восстановите её из архива.")
 		}
 		// The guest can be unreadable or not yet started while its host PTY
 		// already owns this conversation. A stale snapshot cannot start a copy.
@@ -383,7 +384,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		return nil, errTerminalsClosed
 	}
 	if sharedRecord != nil && (!sharedCLILauncher(command) || sharedRecord.Launcher != "" && sharedRecord.Launcher != command) {
-		return nil, errors.New("主机启动命令与原会话不一致，请恢复原配置后重试")
+		return nil, usererror.Russian("Команда запуска на компьютере отличается от команды исходной сессии. Восстановите исходную конфигурацию и повторите попытку.")
 	}
 	if !s.vmRunning() || s.busy() {
 		return nil, errTerminalNotReady
@@ -396,11 +397,11 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		}
 	}
 	if input.Kind != "" && input.Kind != "shell" && input.Kind != "claude" && input.Kind != "claude-login" {
-		return nil, errors.New("终端类型无效")
+		return nil, usererror.Russian("Недопустимый тип терминала.")
 	}
 	managed := input.Kind == "claude" || input.Kind == "claude-login"
 	if !managed && input.ClaudeAccountID != "" {
-		return nil, errors.New("普通终端不能指定 Claude 账号")
+		return nil, usererror.Russian("Для обычного терминала нельзя указать аккаунт Claude.")
 	}
 	// Login works even when the last project is disconnected or has moved.
 	// It always runs from the guest home, without loading project settings.
@@ -456,21 +457,21 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 				return nil, errGuestUpdateRequired
 			}
 			if (input.loginDraft == nil && !validClaudeID(selection.ID)) || !validClaudeGuestID(selection.GuestID) || (login && selection.GuestID == "default") {
-				return nil, errors.New("Claude 账号 ID 无效")
+				return nil, usererror.Russian("Недопустимый идентификатор аккаунта Claude.")
 			}
 			if login && selection.ID != "" && s.activeAccountRuns()[selection.ID] > 0 {
-				return nil, errors.New("请先结束该账号正在执行的 CLI 任务，再重新登录")
+				return nil, usererror.Russian("Завершите запущенные задачи CLI этого аккаунта перед повторным входом.")
 			}
 			if selection.ID != "" {
 				if existing, conflict := s.terminals.existingProfileLogin(selection, login); existing != nil || conflict != nil {
 					if existing != nil && input.loginDraft != nil {
-						return nil, errors.New("请先完成此账号正在进行的登录")
+						return nil, usererror.Russian("Сначала завершите начатый вход в этот аккаунт.")
 					}
 					return existing, conflict
 				}
 			}
 			if !login && selection.Subject == "" {
-				return nil, errors.New("Claude 账号状态已变化，请重试")
+				return nil, usererror.Russian("Состояние аккаунта Claude изменилось. Повторите попытку.")
 			}
 			script = managedClaudeTerminalScript(guestPath(workspace), launchCommand, selection.GuestID, selection.Subject, login, input.programStatusID)
 			if login {
@@ -558,7 +559,7 @@ func (s *Server) selectTerminalClaudeAccount(command, requested string, login bo
 	parts, valid := mobileLaunchArgs(command, claudeSelection{})
 	if !login && valid == nil && len(parts) == 2 && parts[0] == "ccs" {
 		if requested != "" && requested != "auto" {
-			return claudeSelection{}, errors.New("CCS 使用自己的配置，不能指定 Cage 账号")
+			return claudeSelection{}, usererror.Russian("CCS использует собственную конфигурацию. Аккаунт Cage указать нельзя.")
 		}
 		return claudeSelection{}, nil
 	}
@@ -571,7 +572,7 @@ func (s *Server) readClaudeGuestSnapshot(ctx context.Context, id string) (claude
 
 func (s *Server) readClaudeGuestUsage(ctx context.Context, id, subject string) (claudeGuestSnapshot, error) {
 	if _, err := hex.DecodeString(subject); err != nil || len(subject) != 64 {
-		return claudeGuestSnapshot{}, errors.New("Claude 账号身份无效")
+		return claudeGuestSnapshot{}, usererror.Russian("Недопустимые данные аккаунта Claude.")
 	}
 	return s.readClaudeReportForSubject(ctx, id, subject, claudeGuestReportCommand(id, subject))
 }
@@ -582,7 +583,7 @@ func (s *Server) readClaudeGuestReport(ctx context.Context, id, command string) 
 func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, command string) (claudeGuestSnapshot, error) {
 	var snapshot claudeGuestSnapshot
 	if !validClaudeGuestID(id) {
-		return snapshot, errors.New("Claude 账号 ID 无效")
+		return snapshot, usererror.Russian("Недопустимый идентификатор аккаунта Claude.")
 	}
 	a, err := s.boundGuestAccount(id, subject)
 	if err != nil {
@@ -616,6 +617,7 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 const claudeInstallPendingMessage = "Claude Code 正在安装或更新，请等待完成后重试"
 
 func classifyAccountProbeError(err error, stderr string) *accountProbeError {
+	const launchFailure = "Не удалось подготовить терминал или запустить официальный Claude CLI."
 	exitCode := -1
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -627,7 +629,8 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 	}
 	lower := strings.ToLower(stderr)
 	switch {
-	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(stderr, "读取 Claude 订阅状态超时"):
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(stderr, "读取 Claude 订阅状态超时") ||
+		strings.Contains(stderr, "Не удалось вовремя прочитать состояние подписки Claude"):
 		return &accountProbeError{
 			message:  "读取账号状态超时，请确认环境已启动并检查 Claude Code",
 			cause:    err,
@@ -639,13 +642,14 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 			cause:    err,
 			exitCode: exitCode,
 		}
-	case strings.Contains(stderr, "Claude Code 正在安装或更新"):
+	case strings.Contains(stderr, "Claude Code 正在安装或更新"), strings.Contains(stderr, "Claude Code устанавливается или обновляется"):
 		return &accountProbeError{
 			message:  claudeInstallPendingMessage,
 			cause:    err,
 			exitCode: exitCode,
 		}
 	case strings.Contains(stderr, "未找到官方 Claude Code CLI") ||
+		strings.Contains(stderr, "Официальный Claude Code CLI не найден") ||
 		strings.Contains(lower, "claude is not installed") ||
 		strings.Contains(lower, "claude: command not found"):
 		return &accountProbeError{
@@ -653,13 +657,17 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 			cause:    err,
 			exitCode: exitCode,
 		}
-	case strings.Contains(stderr, "准备终端或启动官方 Claude CLI 失败"):
+	case strings.Contains(stderr, launchFailure), strings.Contains(stderr, "准备终端或启动官方 Claude CLI 失败"):
+		message := launchFailure + " Проверьте права на каталог, синхронизируйте компоненты среды и повторите попытку."
+		if exitCode >= 0 {
+			message += fmt.Sprintf(" (код выхода %d)", exitCode)
+		}
 		return &accountProbeError{
-			message:  "准备终端或启动官方 Claude CLI 失败，请检查目录权限并同步环境组件后重试" + exitSuffix,
+			message:  message,
 			cause:    err,
 			exitCode: exitCode,
 		}
-	case strings.Contains(stderr, "无法读取 Claude 订阅状态"):
+	case strings.Contains(stderr, "无法读取 Claude 订阅状态"), strings.Contains(stderr, "Не удалось прочитать состояние подписки Claude"):
 		return &accountProbeError{
 			message:  "无法读取 Claude 订阅状态，请确认官方 Claude Code CLI 可正常运行后重试",
 			cause:    err,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type accountProbeError struct {
@@ -26,7 +27,7 @@ func (e *accountProbeError) Error() string {
 }
 func (e *accountProbeError) Unwrap() error { return e.cause }
 
-var errClaudeAccessLost = errors.New("Cage 已锁定，请先解锁")
+var errClaudeAccessLost = usererror.Russian("Cage заблокирован. Разблокируйте приложение.")
 
 type claudeAccountInput struct {
 	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
@@ -118,20 +119,20 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil && input.Action == "scheduling" {
 			if input.Scheduling == nil || !input.Scheduling.valid() {
-				err = errors.New("请选择有效的调度模式和切换授权")
+				err = usererror.Russian("Выберите допустимый режим распределения и настройки переключения.")
 			} else {
 				list.Scheduling = *input.Scheduling
 			}
 			if err == nil && input.Order != nil {
 				if len(input.Order) != len(list.Accounts) {
-					err = errors.New("账号列表已变化，请刷新后排序")
+					err = usererror.Russian("Список аккаунтов изменился. Обновите его перед сортировкой.")
 				} else {
 					ordered := make([]claudeAccount, 0, len(input.Order))
 					seen := map[string]bool{}
 					for _, id := range input.Order {
 						a := list.find(id)
 						if a == nil || seen[id] {
-							err = errors.New("账号顺序无效")
+							err = usererror.Russian("Недопустимый порядок аккаунтов.")
 							break
 						}
 						seen[id] = true
@@ -153,10 +154,10 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 	default:
-		err = errors.New("未知 Claude 账号操作")
+		err = usererror.Russian("Неизвестная операция с аккаунтом Claude.")
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeAppError(w, err, http.StatusConflict)
 		return
 	}
 	s.listClaudeAccounts(w, r)
@@ -166,7 +167,7 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 // remove a draft between selecting the login profile and publishing its PTY.
 func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if !validClaudeID(id) {
-		return claudeAccountList{}, errors.New("未找到待撤销的账号")
+		return claudeAccountList{}, usererror.Russian("Аккаунт для отмены добавления не найден.")
 	}
 	// Deferred before the locks are taken, so the guest call runs after both
 	// are released. The removed draft's directory is never handed out again.
@@ -177,7 +178,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 		}
 	}()
 	if !s.op.TryLock() {
-		return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
+		return claudeAccountList{}, usererror.Russian("Среда занята другой операцией. Повторите попытку позже.")
 	}
 	defer s.op.Unlock()
 	m := &s.claudeAccounts
@@ -192,14 +193,14 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 		return list, nil
 	}
 	if a.Email != "" {
-		return list, errors.New("已绑定的账号可以暂停参与分配，不能撤销添加")
+		return list, usererror.Russian("Добавление подключённого аккаунта нельзя отменить. Его участие в распределении можно приостановить.")
 	}
 	if m.refreshing[id] != nil {
-		return list, errors.New("账号状态检查尚未结束，请稍后重试")
+		return list, usererror.Russian("Проверка аккаунта ещё идёт. Повторите попытку позже.")
 	}
 	for _, session := range s.terminals.snapshot() {
 		if session["claude_account_id"] == id && session["closed"] == false {
-			return list, errors.New("请先结束该账号的登录或工作终端，再撤销添加")
+			return list, usererror.Russian("Завершите вход или закройте работающие терминалы этого аккаунта перед отменой добавления.")
 		}
 	}
 	if s.accountDesktopsSupported() && s.vmRunning() {
@@ -207,7 +208,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 		defer cancel()
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+id+".service")
 		if err != nil {
-			return list, errors.New("无法确认 Desktop 已关闭，请重新连接环境后再撤销账号")
+			return list, usererror.Russian("Не удалось подтвердить, что Desktop закрыт. Подключитесь к среде заново перед отменой добавления.")
 		}
 		switch strings.TrimSpace(string(state)) {
 		case "inactive", "failed":
@@ -215,7 +216,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 			if a.BrowserProfile {
 				return list, errors.New("请先关闭账号浏览器和 Desktop。")
 			}
-			return list, errors.New("请先关闭该账号的 Desktop，再撤销添加")
+			return list, usererror.Russian("Закройте Desktop этого аккаунта перед отменой добавления.")
 		}
 	}
 	if a.DesktopInstanceID != "" {
@@ -266,10 +267,10 @@ func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string)
 // Desktop services, or network namespace processes are still using it.
 func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAccountList, error) {
 	if !validClaudeID(id) {
-		return claudeAccountList{}, errors.New("未找到待删除的账号")
+		return claudeAccountList{}, usererror.Russian("Аккаунт для удаления не найден.")
 	}
 	if !s.op.TryLock() {
-		return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
+		return claudeAccountList{}, usererror.Russian("Среда занята другой операцией. Повторите попытку позже.")
 	}
 	defer s.op.Unlock()
 	m := &s.claudeAccounts
@@ -293,7 +294,7 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		case <-active.done:
 		case <-ctx.Done():
 			m.mu.Lock()
-			return list, errors.New("账号状态检查尚未结束，请稍后重试")
+			return list, usererror.Russian("Проверка аккаунта ещё идёт. Повторите попытку позже.")
 		}
 		m.mu.Lock()
 		list, err = s.loadClaudeAccounts()
@@ -306,28 +307,28 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		return list, nil
 	}
 	if m.refreshing[id] != nil {
-		return list, errors.New("账号状态检查尚未结束，请稍后重试")
+		return list, usererror.Russian("Проверка аккаунта ещё идёт. Повторите попытку позже.")
 	}
 	for _, session := range s.terminals.snapshot() {
 		if session["claude_account_id"] == id && session["closed"] == false {
-			return list, errors.New("请先结束该账号的登录或工作终端，再删除账号")
+			return list, usererror.Russian("Завершите вход или закройте работающие терминалы этого аккаунта перед удалением.")
 		}
 	}
 	if s.activeAccountRuns()[id] > 0 {
-		return list, errors.New("请等待该账号的 CLI 任务结束后再删除账号")
+		return list, usererror.Russian("Дождитесь завершения задач CLI этого аккаунта перед удалением.")
 	}
 	if s.accountDesktopsSupported() && s.vmRunning() {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		stopped, err := s.accountDesktopsStopped(checkCtx, &list, a)
 		if err != nil {
-			return list, errors.New("无法确认 Desktop 已关闭，请重新连接环境后再删除账号")
+			return list, usererror.Russian("Не удалось подтвердить, что Desktop закрыт. Подключитесь к среде заново перед удалением аккаунта.")
 		}
 		if !stopped {
 			if a.BrowserProfile {
 				return list, errors.New("请先关闭账号浏览器和 Desktop。")
 			}
-			return list, errors.New("请先关闭该账号的 Desktop，再删除账号")
+			return list, usererror.Russian("Закройте Desktop этого аккаунта перед удалением.")
 		}
 		if a.ProxyNodeID != "" {
 			if err := s.checkAccountNetworkIdle(checkCtx, a.ID, "无法确认账号进程状态，暂未删除账号", "该账号仍有后台进程，请结束后再删除账号"); err != nil {
@@ -547,7 +548,7 @@ func (s *Server) refreshClaude(ctx context.Context, id string, finished bool) er
 		guestID = a.guestID()
 	} else if id == "" || list.PendingLogin != id {
 		m.mu.Unlock()
-		return errors.New("未找到 Claude 账号")
+		return usererror.Russian("Аккаунт Claude не найден.")
 	}
 	call := m.claim(id)
 	m.mu.Unlock()
@@ -604,7 +605,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 		return
 	}
 	if ctx.Err() != nil {
-		err = errors.New("账号状态检查已取消")
+		err = usererror.Russian("Проверка состояния аккаунта отменена.")
 		return
 	}
 	list, err := s.loadClaudeAccounts()
@@ -629,7 +630,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 							return
 						}
 						if ctx.Err() != nil {
-							err = errors.New("账号状态检查已取消")
+							err = usererror.Russian("Проверка состояния аккаунта отменена.")
 							return
 						}
 						if recoveryErr == nil && recovered.subject() == reading.subject() {
@@ -705,18 +706,18 @@ func (s *Server) recoverClaudeLogin(ctx context.Context, accountID, target, sour
 	}
 	defer s.op.Unlock()
 	if s.activeAccountRuns()[accountID] > 0 {
-		return claudeGuestSnapshot{}, errors.New("请先结束该账号正在执行的 CLI 任务，再重新登录")
+		return claudeGuestSnapshot{}, usererror.Russian("Завершите запущенные задачи CLI этого аккаунта перед повторным входом.")
 	}
 	if login, err := s.terminals.existingClaudeLogin(accountID, true); err != nil {
 		return claudeGuestSnapshot{}, err
 	} else if login != nil {
-		return claudeGuestSnapshot{}, errors.New("请先完成原账号的登录")
+		return claudeGuestSnapshot{}, usererror.Russian("Завершите вход в исходный аккаунт.")
 	}
 	if recover := s.claudeAccounts.recoverLogin; recover != nil {
 		return recover(ctx, target, source, subject)
 	}
 	if !validClaudeID(target) || !validClaudeID(source) || len(subject) != 64 || strings.Trim(subject, "0123456789abcdef") != "" {
-		return claudeGuestSnapshot{}, errors.New("Claude 登录恢复参数无效")
+		return claudeGuestSnapshot{}, usererror.Russian("Недопустимые параметры восстановления входа в Claude.")
 	}
 	return s.readClaudeGuestReport(ctx, target, "exec /usr/local/libexec/claude-account recover-login "+target+" "+source+" "+subject)
 }

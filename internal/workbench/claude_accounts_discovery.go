@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"slices"
 	"time"
 )
@@ -66,7 +67,7 @@ func (s *Server) inspectClaudeDefault(parent context.Context, force bool) (claud
 	var empty claudeGuestSnapshot
 	epoch, unlocked := s.account.access()
 	if !unlocked {
-		return empty, time.Time{}, errors.New("Cage 已锁定，请先解锁")
+		return empty, time.Time{}, usererror.Russian("Cage заблокирован. Разблокируйте приложение.")
 	}
 	ctx, cancel := context.WithTimeout(parent, claudeDefaultProbeTimeout)
 	stop := context.AfterFunc(epoch, cancel)
@@ -82,7 +83,7 @@ func (s *Server) inspectClaudeDefault(parent context.Context, force bool) (claud
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
 	case <-ctx.Done():
-		return empty, time.Time{}, errors.New("默认登录检查未完成，请重试")
+		return empty, time.Time{}, usererror.Russian("Проверка входа по умолчанию не завершилась. Повторите попытку.")
 	}
 	m.mu.Lock()
 	if !force && time.Since(m.defaultChecked) < 20*time.Second {
@@ -100,13 +101,13 @@ func (s *Server) inspectClaudeDefault(parent context.Context, force bool) (claud
 		var classified *accountProbeError
 		switch {
 		case epoch.Err() != nil:
-			err = errors.New("暂时无法读取环境的默认登录，请确认 Claude Code 和环境组件可用后重试")
+			err = usererror.Russian("Не удалось прочитать данные входа по умолчанию. Проверьте доступность Claude Code и компонентов среды.")
 		case errors.Is(err, errAccountRouteFailed) || errors.Is(err, errUnsupportedAccountNetwork):
 			// Preserve route / capability error details.
 		case errors.As(err, &classified) && classified.message != "":
 			err = classified
 		default:
-			err = errors.New("暂时无法读取环境的默认登录，请确认 Claude Code 和环境组件可用后重试")
+			err = usererror.Russian("Не удалось прочитать данные входа по умолчанию. Проверьте доступность Claude Code и компонентов среды.")
 		}
 	} else {
 		list, loadErr := s.loadClaudeAccounts()
@@ -134,14 +135,14 @@ func (s *Server) joinClaudeDefault(ctx context.Context, expected string) error {
 		return err
 	}
 	if expected == "" || expected != reading.subject() {
-		return errors.New("环境中的登录身份已经变化，请刷新后确认要加入的账号")
+		return usererror.Russian("Аккаунт, с которым выполнен вход в среде, изменился. Обновите данные и подтвердите добавляемый аккаунт.")
 	}
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Another completed discovery may have already observed a new identity.
 	if m.defaultReading.subject() != expected || m.defaultError != nil || ctx.Err() != nil {
-		return errors.New("默认登录状态已变化，请刷新后重试")
+		return usererror.Russian("Состояние входа по умолчанию изменилось. Обновите данные и повторите попытку.")
 	}
 	list, err := s.loadClaudeAccounts()
 	if err != nil {
@@ -149,7 +150,7 @@ func (s *Server) joinClaudeDefault(ctx context.Context, expected string) error {
 	}
 	a := list.bySubject(expected)
 	if a == nil {
-		return errors.New("登录身份尚未归档")
+		return usererror.Russian("Данные входа ещё не сохранены в архив.")
 	}
 	if a.Source != "default" || a.Enabled {
 		return nil

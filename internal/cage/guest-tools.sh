@@ -210,7 +210,7 @@ cage_install_tool_package() {
       ;;
     claude)
       if [ "$arch" = amd64 ] && [ -r /proc/cpuinfo ] && ! grep -Eq '^flags[[:space:]]*:.*[[:space:]]sse4_2([[:space:]]|$)' /proc/cpuinfo; then
-        echo 'Claude Code 需要 SSE4.2 指令。当前 x86_64 客机未提供该指令，请检查宿主 CPU、虚拟化平台和虚拟 CPU 配置后重启环境。' >&2
+        echo 'Claude Code требует SSE4.2. Эти инструкции недоступны в гостевой системе x86_64. Проверьте процессор хоста, платформу виртуализации и настройки виртуального процессора, затем перезапустите среду.' >&2
         exit 1
       fi
       # Resolve at installation/update time, then keep that exact version for
@@ -239,7 +239,7 @@ cage_install_tool_package() {
     cage_configure_claude_npm_prefix
     current="$(DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version | cage_tool_version)" || current=''
     if [ "${current#v}" != "$wanted" ]; then
-      printf 'Claude Code 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
+      printf 'Не удалось проверить установку Claude Code (ожидалась версия %s, получена %s). Повторно запустите cage update-tools.\n' "$wanted" "${current:-не удалось прочитать версию}" >&2
       exit 1
     fi
     exit 0

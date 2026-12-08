@@ -197,12 +197,12 @@ func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkProxyInput(action, input); err != nil {
 		w.Header().Set("X-Cage-Recovery", agentCapabilitiesRecovery)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAppError(w, err, http.StatusBadRequest)
 		return
 	}
 	if proxyCoreActions[action] {
 		if _, err := proxyCorePath(); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeAppError(w, err, http.StatusConflict)
 			return
 		}
 	}
@@ -222,12 +222,12 @@ var proxyCoreActions = map[string]bool{"import": true, "import-local": true, "re
 // and nodes stay in changeProxy, which runs serialized with other operations.
 func checkProxyInput(action string, in proxyInput) error {
 	if in.ConfirmRefresh != "" && (action != "refresh" || in.Content != "" || in.URL != "" || in.HostDownload) {
-		return errors.New("确认更新时仅需提供来源 id 和首次更新的作业 confirm_refresh")
+		return usererror.Russian("Для подтверждения обновления укажите только идентификатор источника и confirm_refresh из первой задачи обновления.")
 	}
 	switch action {
 	case "import":
 		if in.ID != "" {
-			return errors.New("proxy.import 不按 id 导入：GET /api/proxy/local-configs 列出的配置只能在本机 Cage 窗口中导入；请在 content 中提供整份配置，或在 url 中提供订阅链接")
+			return usererror.Russian("proxy.import не импортирует конфигурации по id. Конфигурации из GET /api/proxy/local-configs можно импортировать только в локальном окне Cage. Передайте полную конфигурацию в content или ссылку на подписку в url.")
 		}
 		if name := strings.TrimSpace(in.Name); name == "" || len(name) > 100 {
 			return errors.New("请填写 1–100 字节的来源名称")
@@ -236,7 +236,7 @@ func checkProxyInput(action string, in proxyInput) error {
 			return errors.New("更新间隔应为 0–168 小时，0 表示手动更新")
 		}
 		if in.URL == "" && strings.TrimSpace(in.Content) == "" {
-			return errors.New("缺少 content 或 url：content 填写整份 Clash/Mihomo 配置或节点分享链接文本，url 填写 HTTPS 订阅链接")
+			return usererror.Russian("Требуется content или url. В content передайте полную конфигурацию Clash/Mihomo либо ссылку на узел, а в url — HTTPS-ссылку на подписку.")
 		}
 		if in.URL != "" && !subscriptionURL(in.URL) {
 			return errors.New("订阅需要完整的 HTTPS 网址，不支持地址内用户名和密码")
@@ -246,11 +246,11 @@ func checkProxyInput(action string, in proxyInput) error {
 		}
 	case "import-local":
 		if in.ID == "" {
-			return errors.New("缺少 id：请填写 GET /api/proxy/local-configs 返回的配置 id")
+			return usererror.Russian("Требуется id конфигурации из GET /api/proxy/local-configs.")
 		}
 	case "refresh", "edit", "edit-node", "delete":
 		if in.ID == "" {
-			return errors.New("缺少 id：请填写 proxy.status 返回的来源 id")
+			return usererror.Russian("Требуется id источника из proxy.status.")
 		}
 		if len(in.Content) > managedproxy.MaxImport {
 			return errors.New("配置为空或超过 8 MiB")
@@ -265,7 +265,7 @@ func checkProxyInput(action string, in proxyInput) error {
 		}
 		if action == "edit-node" {
 			if in.NodeID == "" {
-				return errors.New("缺少 node_id：请填写 proxy.status 返回的节点 ID")
+				return usererror.Russian("Требуется node_id из proxy.status.")
 			}
 			server := strings.Trim(strings.TrimSpace(in.Server), "[]")
 			if len(server) > 253 || net.ParseIP(server) == nil && !nodeHostname.MatchString(server) {
@@ -277,14 +277,14 @@ func checkProxyInput(action string, in proxyInput) error {
 		}
 	case "select":
 		if len(in.NodeIDs) > 0 || len(in.Hops) > 0 {
-			return errors.New("proxy.select 只接受 node_id；多跳代理链请使用 proxy.route 的 node_ids 或 hops")
+			return usererror.Russian("proxy.select принимает только node_id. Для цепочки прокси используйте node_ids или hops в proxy.route.")
 		}
 		if in.NodeID == "" {
-			return errors.New("缺少 node_id：请填写 proxy.status 返回的节点 ID")
+			return usererror.Russian("Требуется node_id из proxy.status.")
 		}
 	case "route":
 		if in.NodeID != "" {
-			return errors.New("proxy.route 只接受 node_ids 或 hops：按入口到最终出口的顺序填写节点 ID 或中转组")
+			return usererror.Russian("proxy.route принимает только node_ids или hops. Перечислите идентификаторы узлов или группы ретрансляции от входа к конечному выходу.")
 		}
 		if len(in.NodeIDs) > 0 && len(in.Hops) > 0 {
 			return errors.New("node_ids 与 hops 只能填写一个")
@@ -511,7 +511,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				pending := s.pendingProxyRefresh
 				if pending == nil || pending.jobID != in.ConfirmRefresh || pending.sourceID != src.ID ||
 					pending.sourceURL != src.URL || !pending.updated.Equal(src.Updated) || pending.revision != p.Revision {
-					return errors.New("这次更新的确认已过期，请重新更新来源")
+					return usererror.Russian("Срок подтверждения обновления истёк. Запустите обновление источника снова.")
 				}
 				data, usage = pending.data, pending.usage
 				defer func() {
@@ -857,7 +857,7 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.NodeID != "" {
-		requestError(w, errors.New("node_id 与 node_ids 只能填写一个"))
+		russianRequestError(w, "Укажите только один из параметров: node_id или node_ids.")
 		return
 	}
 	if len(in.NodeIDs) > proxyDelayMaxIDs {

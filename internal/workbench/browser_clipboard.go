@@ -15,7 +15,7 @@ func (s *Server) browserClipboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !browserFileID.MatchString(input.ID) || !validInputToken(input.Tab) || !validInputToken(input.Context) || !validInputToken(input.Document) {
-		http.Error(w, "复制内容或网页上下文无效", http.StatusBadRequest)
+		russianHTTPError(w, "Содержимое буфера обмена или контекст страницы недействительны.", http.StatusBadRequest)
 		return
 	}
 	s.mu.Lock()
@@ -25,5 +25,5 @@ func (s *Server) browserClipboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "环境尚未就绪", http.StatusConflict)
 		return
 	}
-	http.Error(w, "当前客机使用系统共享剪贴板", http.StatusNotImplemented)
+	russianHTTPError(w, "Гостевая система использует общий системный буфер обмена.", http.StatusNotImplemented)
 }

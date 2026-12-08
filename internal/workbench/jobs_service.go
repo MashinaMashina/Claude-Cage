@@ -2,8 +2,8 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"time"
 )
 
@@ -13,7 +13,7 @@ func (s *Server) busy() bool { return s.jobs.snapshot().Running }
 // running. Wait briefly for those probes instead of rejecting a user's click.
 // Callers still recheck readiness and network evidence under the acquired lock.
 func (s *Server) lockCompletion(parent context.Context) error {
-	ctx, cancel := context.WithTimeoutCause(parent, 15*time.Second, errors.New("后台检查仍在进行，尚未进入工作台，请稍后重试；持续出现时请导出诊断包"))
+	ctx, cancel := context.WithTimeoutCause(parent, 15*time.Second, usererror.Russian("Проверка бэкенда ещё идёт. Повторите попытку позже. Если проблема сохраняется, экспортируйте пакет диагностики."))
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()

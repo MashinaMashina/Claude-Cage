@@ -2,11 +2,11 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"unsafe"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"golang.org/x/sys/windows"
 )
 
@@ -25,7 +25,7 @@ func revealHostFile(ctx context.Context, path string) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		return errors.New("本机文件管理器响应超时，请稍后重试")
+		return usererror.Russian("Локальный файловый менеджер не ответил вовремя. Повторите попытку позже.")
 	}
 }
 

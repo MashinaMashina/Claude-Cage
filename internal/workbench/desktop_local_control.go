@@ -94,12 +94,12 @@ func (s *Server) desktopLocalControl(w http.ResponseWriter, r *http.Request) {
 		view := s.desktopLocalSnapshot()
 		if !view.Known || view.Busy || request.ControllerID != view.ControllerID || request.Running != view.Running || request.Terminals != view.LiveTerminals || (request.JobID != "" && request.JobID != view.JobID) {
 			s.op.Unlock()
-			http.Error(w, "本机任务或控制服务已变化，请重新确认", http.StatusConflict)
+			russianHTTPError(w, "Локальная задача или служба управления изменилась. Подтвердите действие снова.", http.StatusConflict)
 			return
 		}
 		if request.Stop && request.PreserveVM {
 			s.op.Unlock()
-			http.Error(w, "本机控制请求冲突", http.StatusConflict)
+			russianHTTPError(w, "Конфликт запросов управления локальной средой.", http.StatusConflict)
 			return
 		}
 		if !view.Running && view.LiveTerminals == 0 {
@@ -112,11 +112,11 @@ func (s *Server) desktopLocalControl(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.op.Unlock()
 		if !request.Stop {
-			http.Error(w, "本机环境仍在运行", http.StatusConflict)
+			russianHTTPError(w, "Локальная среда всё ещё работает.", http.StatusConflict)
 			return
 		}
 		if _, unlocked := s.account.access(); !unlocked {
-			http.Error(w, "请先返回本机解锁，再停止本机环境", http.StatusLocked)
+			russianHTTPError(w, "Чтобы остановить локальную среду, сначала разблокируйте Cage на этом компьютере.", http.StatusLocked)
 			return
 		}
 		// This stop may not cancel another admitted operation. Check and submit
@@ -125,7 +125,7 @@ func (s *Server) desktopLocalControl(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		if s.closing || s.jobs.snapshot().Running {
 			s.mu.Unlock()
-			http.Error(w, "本机正在执行操作，请稍后重试", http.StatusConflict)
+			russianHTTPError(w, "На этом компьютере выполняется другая операция. Повторите попытку позже.", http.StatusConflict)
 			return
 		}
 		job, err := s.jobs.submit(&s.op, "stop", s.safety.pauseVersion, nil, nil, func() error {

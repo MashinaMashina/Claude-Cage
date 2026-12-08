@@ -26,6 +26,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
@@ -448,7 +449,7 @@ func (s *Server) measureDirBytes(dir string) int64 {
 
 func (s *Server) deviceResetStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口管理环境换机", http.StatusForbidden)
+		russianHTTPError(w, "Управляйте переносом среды на другой компьютер в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -513,7 +514,7 @@ func (s *Server) deviceResetStatusHandler(w http.ResponseWriter, r *http.Request
 
 func (s *Server) deviceResetPreviewHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口预览新机配置", http.StatusForbidden)
+		russianHTTPError(w, "Откройте предварительный просмотр конфигурации нового компьютера в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	var options guestprofile.Options
@@ -525,7 +526,7 @@ func (s *Server) deviceResetPreviewHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if options.GPUBackend == "virgl" && (runtime.GOOS != "linux" || containerenv.Configured(s.profile)) {
-		requestError(w, errors.New("VirGL 目前仅支持 Linux 主机上的 QEMU 客机"))
+		russianRequestError(w, "VirGL пока поддерживается только в гостевых системах QEMU на хосте Linux.")
 		return
 	}
 	p, err := guestprofile.New(options)
@@ -538,11 +539,11 @@ func (s *Server) deviceResetPreviewHandler(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口执行环境换机", http.StatusForbidden)
+		russianHTTPError(w, "Запустите перенос среды в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "请在虚拟机所在电脑上执行换机操作", http.StatusConflict)
+		russianHTTPError(w, "Перенос нужно запустить на компьютере, где находится виртуальная машина.", http.StatusConflict)
 		return
 	}
 	var input struct {
@@ -555,32 +556,32 @@ func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Reques
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "换机请求参数无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимые параметры запроса на перенос.", http.StatusBadRequest)
 		return
 	}
 	if input.Mode != "quick" && input.Mode != "rebuild" {
-		http.Error(w, "换机模式无效，请选择快速换机或彻底换新机", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый режим переноса. Выберите быстрый перенос или полную миграцию.", http.StatusBadRequest)
 		return
 	}
 	if s.storageRecoveryStatus().Required {
 		if !s.localVMStorage() {
-			http.Error(w, "请在虚拟机所在电脑上恢复或重建环境", http.StatusConflict)
+			russianHTTPError(w, "Восстановление или пересоздание среды нужно запустить на компьютере с виртуальной машиной.", http.StatusConflict)
 			return
 		}
 		if input.Mode != "rebuild" {
-			http.Error(w, "环境存储待恢复，原地快速换机不可用；请先恢复原存储，或改用「彻底换新机」", http.StatusConflict)
+			russianHTTPError(w, "Хранилище среды требует восстановления. Восстановите его перед быстрым переносом или выберите полную миграцию.", http.StatusConflict)
 			return
 		}
 	}
 	if input.Irreversible && !input.ConfirmIrreversible {
-		http.Error(w, "勾选彻底清理（不可恢复）后必须明确二次确认", http.StatusBadRequest)
+		russianHTTPError(w, "Полная очистка необратима и требует отдельного подтверждения.", http.StatusBadRequest)
 		return
 	}
 	seen := make(map[string]bool)
 	cleanedItems := make([]string, 0, len(input.Items))
 	for _, id := range input.Items {
 		if !validDeviceResetTarget(id) || seen[id] {
-			http.Error(w, "清理目标选择无效", http.StatusBadRequest)
+			russianHTTPError(w, "Недопустимый объект очистки.", http.StatusBadRequest)
 			return
 		}
 		seen[id] = true
@@ -598,7 +599,7 @@ func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if customOpts.GPUBackend == "virgl" && (runtime.GOOS != "linux" || containerenv.Configured(s.profile)) {
-			requestError(w, errors.New("VirGL 目前仅支持 Linux 主机上的 QEMU 客机"))
+			russianRequestError(w, "VirGL пока поддерживается только в гостевых системах QEMU на хосте Linux.")
 			return
 		}
 	}
@@ -607,7 +608,7 @@ func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Reques
 		ready := s.ready && !s.closing
 		s.mu.Unlock()
 		if !ready {
-			http.Error(w, "原地快速换机需要当前环境处于运行就绪状态；请先启动环境，或改用「彻底换新机」", http.StatusConflict)
+			russianHTTPError(w, "Для быстрого переноса текущая среда должна быть запущена и готова к работе. Запустите её или выберите полную миграцию.", http.StatusConflict)
 			return
 		}
 	}
@@ -622,10 +623,10 @@ func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) error {
 	if s.hostnameChangePending() {
-		return errors.New("请先恢复上次中断的主机名修改，再执行换机")
+		return usererror.Russian("Восстановите состояние после предыдущей прерванной смены имени компьютера перед переносом среды.")
 	}
 	ctx := s.operationContext()
-	s.setMessage("正在读取当前环境身份并生成新硬件与系统指纹…")
+	s.setMessage("Чтение идентификаторов среды и создание новых аппаратных и системных отпечатков…")
 
 	oldProfile, err := guestprofile.Load(s.profile)
 	if err != nil {
@@ -655,7 +656,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		nextIdentity.Hostname = nextProfile.Hostname
 	}
 
-	s.setMessage("正在客机内停止客户端、轮换系统标识并清理所选数据…")
+	s.setMessage("Остановка клиентов, смена системных идентификаторов и очистка выбранных данных в гостевой системе…")
 	guestReq := map[string]any{
 		"action":       "reset",
 		"items":        items,
@@ -678,12 +679,12 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	var outcome guestResetActionResponse
 	if json.Unmarshal(rawOutcome, &outcome) != nil || outcome.Irreversible || (outcome.Status != "ok" && outcome.Status != "partial") ||
 		(outcome.BatchID != "" && (len(outcome.BatchID) != 32 || !deviceResetIDPattern.MatchString(outcome.BatchID))) {
-		return errors.New("客机内重置返回了无效结果，请核对恢复批次")
+		return usererror.Russian("Сброс в гостевой системе вернул недопустимый результат. Проверьте набор данных для восстановления.")
 	}
 	if outcome.BatchID == "" {
 		for _, item := range outcome.Outcomes {
 			if item.Status == "cleaned" {
-				return errors.New("已移动资料但未收到恢复批次编号，请先核对恢复列表")
+				return usererror.Russian("Данные перемещены, но идентификатор набора для восстановления не получен. Проверьте список восстановления.")
 			}
 		}
 	}
@@ -695,13 +696,13 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		}
 	}
 	if outcome.Status == "partial" {
-		return errors.New("所选资料未全部归档，请先核对恢复批次")
+		return usererror.Russian("Часть выбранных данных не попала в архив. Проверьте набор данных для восстановления.")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	s.setMessage("正在停止环境以应用新硬件身份…")
+	s.setMessage("Остановка среды для применения новых аппаратных идентификаторов…")
 	if err := s.hookStopEnv(); err != nil {
 		return fmt.Errorf("停止环境失败：%w", err)
 	}
@@ -726,7 +727,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		}
 	}
 
-	s.setMessage("正在以全新身份重新启动环境…")
+	s.setMessage("Перезапуск среды с новыми идентификаторами…")
 	if err := s.hookStartEnv(false); err != nil {
 		return fmt.Errorf("环境重新启动后的验证未通过，请核对恢复批次：%w", err)
 	}
@@ -865,10 +866,10 @@ func moveIfExists(src, dst string) (bool, error) {
 
 func (s *Server) executeRebuildDeviceReset(customOpts guestprofile.Options, irreversible bool) error {
 	if s.hostnameChangePending() {
-		return errors.New("请先恢复上次中断的主机名修改，再执行换机")
+		return usererror.Russian("Восстановите состояние после предыдущей прерванной смены имени компьютера перед переносом среды.")
 	}
 	ctx := s.operationContext()
-	s.setMessage("正在准备新机配置与安全归档…")
+	s.setMessage("Подготовка конфигурации новой среды и защищённого архива…")
 
 	oldProfile, err := guestprofile.Load(s.profile)
 	if err != nil {
@@ -888,13 +889,13 @@ func (s *Server) executeRebuildDeviceReset(customOpts guestprofile.Options, irre
 
 	inRecovery := s.storageRecoveryStatus().Required
 	if !inRecovery || s.vmRunning() {
-		s.setMessage("正在停止当前环境…")
+		s.setMessage("Остановка текущей среды…")
 		if err := s.hookStopEnv(); err != nil {
 			return fmt.Errorf("停止当前环境失败，原环境未改动：%w", err)
 		}
 	}
 	if inRecovery {
-		s.setMessage("正在脱离失效的环境存储并准备重建…")
+		s.setMessage("Отключение недоступного хранилища и подготовка к пересозданию среды…")
 		if err := cage.ResetBrokenStorageForRebuild(s.profile); err != nil {
 			return fmt.Errorf("重置失效存储配置失败：%w", err)
 		}
@@ -970,7 +971,7 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 		return movePath(dst, src) == nil
 	}
 	rollback := func(cause error) error {
-		s.setMessage("新机构建未完成，正在自动回滚原环境…")
+		s.setMessage("Создание новой среды не завершилось. Восстанавливается прежняя среда…")
 		if err := s.hookStopEnv(); err != nil {
 			return fmt.Errorf("%w；停止新环境失败，已保留旧环境归档 %s：%v", cause, manifest.ID, err)
 		}
@@ -1023,7 +1024,7 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 		return rollback(fmt.Errorf("写入新机配置失败：%w", err))
 	}
 
-	s.setMessage("正在从本地缓存镜像重建全新客机，可能需要数分钟…")
+	s.setMessage("Создание новой гостевой системы из локального образа. Это может занять несколько минут…")
 	if startErr := s.hookStartEnv(false); startErr != nil {
 		return rollback(fmt.Errorf("重建新机失败：%w", startErr))
 	}
@@ -1035,7 +1036,7 @@ func (s *Server) executeLimaRebuild(ctx context.Context, nextProfile *guestprofi
 	finalArchiveID := manifest.ID
 	var cleanupErr error
 	if irreversible {
-		s.setMessage("新机已验证就绪，正在彻底清理旧环境归档…")
+		s.setMessage("Новая среда готова. Удаление архивов прежней среды…")
 		cleanupErr = removeDeviceArchive(archiveDir, manifest, nil)
 		if cleanupErr == nil {
 			finalArchiveID = ""
@@ -1086,7 +1087,7 @@ func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContain
 	hadProfile := statErr == nil
 
 	rollback := func(cause error) error {
-		s.setMessage("新容器重建未完成，正在自动回滚原容器…")
+		s.setMessage("Пересоздание контейнера не завершилось. Восстанавливается прежний контейнер…")
 		if err := s.hookStopEnv(); err != nil {
 			return fmt.Errorf("%w；停止新环境失败，已保留旧环境归档 %s：%v", cause, manifest.ID, err)
 		}
@@ -1130,7 +1131,7 @@ func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContain
 		return rollback(err)
 	}
 	nextIdentity.Hostname = nextProfile.Hostname
-	s.setMessage("正在基于固定基础镜像创建全新容器环境…")
+	s.setMessage("Создание новой контейнерной среды из закреплённого базового образа…")
 	if err := env.PrepareFresh(ctx, nextProfile, nextIdentity, nil); err != nil {
 		return rollback(fmt.Errorf("创建新容器失败：%w", err))
 	}
@@ -1175,11 +1176,11 @@ func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContain
 
 func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口恢复旧环境", http.StatusForbidden)
+		russianHTTPError(w, "Восстановите прежнюю среду в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "请在虚拟机所在电脑上恢复旧环境", http.StatusConflict)
+		russianHTTPError(w, "Восстановите прежнюю среду на компьютере с виртуальной машиной.", http.StatusConflict)
 		return
 	}
 	var input struct {
@@ -1189,11 +1190,11 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "恢复请求无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый запрос на восстановление.", http.StatusBadRequest)
 		return
 	}
 	if (input.Kind != "archive" && input.Kind != "batch") || !deviceResetIDPattern.MatchString(input.ID) {
-		http.Error(w, "恢复目标标识无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый идентификатор цели восстановления.", http.StatusBadRequest)
 		return
 	}
 	if input.Kind == "batch" {
@@ -1206,14 +1207,14 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		ready := s.ready && !s.closing
 		s.mu.Unlock()
 		if !ready {
-			http.Error(w, "请先启动当前环境后再恢复数据批次", http.StatusConflict)
+			russianHTTPError(w, "Запустите текущую среду, прежде чем восстанавливать данные.", http.StatusConflict)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
 		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "restore", "batch": input.ID})
 		if err != nil {
-			requestError(w, errors.New("恢复批次失败，已有数据与恢复副本均保留"))
+			russianRequestError(w, "Не удалось восстановить набор данных. Имеющиеся данные и резервные копии сохранены.")
 			return
 		}
 		if err := s.recordBatchAction(input.ID, "restore", data); err != nil {
@@ -1231,20 +1232,20 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) restoreDeviceArchive(archiveID string) error {
 	if s.hostnameChangePending() {
-		return errors.New("请先恢复上次中断的主机名修改，再恢复设备归档")
+		return usererror.Russian("Восстановите состояние после предыдущей прерванной смены имени компьютера перед восстановлением архива.")
 	}
 	ctx := s.operationContext()
 	archiveDir := filepath.Join(s.deviceResetArchivesRoot(), archiveID)
 	data, err := os.ReadFile(filepath.Join(archiveDir, "manifest.json"))
 	if err != nil {
-		return errors.New("未找到指定的旧环境归档")
+		return usererror.Russian("Указанный архив прежней среды не найден.")
 	}
 	var manifest deviceResetArchive
 	if json.Unmarshal(data, &manifest) != nil || manifest.State != "ready" || manifest.ID != archiveID {
-		return errors.New("旧环境归档元数据无效，已停止恢复以保护现有数据")
+		return usererror.Russian("Метаданные архива прежней среды недействительны. Восстановление остановлено для защиты имеющихся данных.")
 	}
 
-	s.setMessage("正在停止当前环境以回滚旧环境归档…")
+	s.setMessage("Остановка текущей среды для восстановления прежней из архива…")
 	if err := s.hookStopEnv(); err != nil {
 		return fmt.Errorf("停止当前环境失败：%w", err)
 	}
@@ -1313,7 +1314,7 @@ func (s *Server) restoreDeviceArchive(archiveID string) error {
 			_ = os.Remove(swapDir)
 		}
 		_ = os.RemoveAll(archiveDir)
-		s.setMessage("正在启动恢复后的容器环境…")
+		s.setMessage("Запуск восстановленной контейнерной среды…")
 		return s.hookStartEnv(false)
 	}
 
@@ -1410,17 +1411,17 @@ func (s *Server) restoreDeviceArchive(archiveID string) error {
 		_ = os.Remove(swapDir)
 	}
 	_ = host.RemoveAllWritable(archiveDir)
-	s.setMessage("正在启动恢复后的旧环境…")
+	s.setMessage("Запуск восстановленной среды…")
 	return s.hookStartEnv(false)
 }
 
 func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口管理旧环境归档", http.StatusForbidden)
+		russianHTTPError(w, "Управляйте архивами прежних сред в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "请在虚拟机所在电脑上管理旧环境归档", http.StatusConflict)
+		russianHTTPError(w, "Управляйте архивами прежних сред на компьютере с виртуальной машиной.", http.StatusConflict)
 		return
 	}
 	var input struct {
@@ -1430,11 +1431,11 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "删除归档请求无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый запрос на удаление архива.", http.StatusBadRequest)
 		return
 	}
 	if (input.Kind != "archive" && input.Kind != "batch") || !deviceResetIDPattern.MatchString(input.ID) {
-		http.Error(w, "归档标识无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый идентификатор архива.", http.StatusBadRequest)
 		return
 	}
 	if !s.op.TryLock() {
@@ -1448,14 +1449,14 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 		ready := s.ready && !s.closing
 		s.mu.Unlock()
 		if !ready {
-			http.Error(w, "请先启动当前环境后再删除恢复批次", http.StatusConflict)
+			russianHTTPError(w, "Запустите текущую среду, прежде чем удалять набор данных для восстановления.", http.StatusConflict)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "delete_batch", "batch": input.ID})
 		if err != nil {
-			requestError(w, errors.New("删除恢复批次失败"))
+			russianRequestError(w, "Не удалось удалить набор данных для восстановления.")
 			return
 		}
 		if err := s.recordBatchAction(input.ID, "delete_batch", data); err != nil {
@@ -1469,12 +1470,12 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 	archiveDir := filepath.Join(s.deviceResetArchivesRoot(), input.ID)
 	data, err := os.ReadFile(filepath.Join(archiveDir, "manifest.json"))
 	if err != nil {
-		http.Error(w, "未找到指定的旧环境归档", http.StatusNotFound)
+		russianHTTPError(w, "Указанный архив прежней среды не найден.", http.StatusNotFound)
 		return
 	}
 	var manifest deviceResetArchive
 	if json.Unmarshal(data, &manifest) != nil || manifest.ID != input.ID || (manifest.State != "ready" && manifest.State != "deleting") {
-		http.Error(w, "旧环境归档状态无效", http.StatusConflict)
+		russianHTTPError(w, "Архив прежней среды находится в недопустимом состоянии.", http.StatusConflict)
 		return
 	}
 	var removeContainer func() error
@@ -1500,7 +1501,7 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 func (s *Server) recordBatchAction(id, action string, data []byte) error {
 	var reply guestResetActionResponse
 	if json.Unmarshal(data, &reply) != nil || reply.BatchID != id || (reply.Status != "ok" && !(action == "restore" && reply.Status == "partial")) {
-		return errors.New("恢复批次操作结果未确认，请刷新状态后核对")
+		return usererror.Russian("Результат операции с набором данных не подтверждён. Обновите состояние и проверьте его.")
 	}
 	last := s.loadLastDeviceResetResult()
 	if last == nil || last.BatchID != id || reply.Status == "partial" {

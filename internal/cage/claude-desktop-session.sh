@@ -66,7 +66,7 @@ for _ in $(seq 1 50); do
   if keyring_unlocked; then break; fi
   sleep .1
 done
-keyring_unlocked || { echo '无法解锁已有密钥环，登录数据未修改。' >&2; exit 1; }
+keyring_unlocked || { echo 'Не удалось разблокировать связку ключей. Данные входа сохранены.' >&2; exit 1; }
 touch "$XDG_RUNTIME_DIR/keyring-ready"
 # Record the running application's density for clients that reconnect later.
 display_scale=2

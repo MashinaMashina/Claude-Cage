@@ -2832,7 +2832,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         auth_action = mode == "native" and rest[:1] == ["auth"]
         reading = identity(binary, env, Path.cwd(), options, pass_fds=pass_fds) if expected and not auth_action else None
         if not auth_action and (not expected or subject(reading) != expected):
-            print("此项目未使用所选 Claude 订阅。请检查项目配置和账号登录状态。", file=sys.stderr)
+            print("Проект не использует выбранную подписку Claude. Проверьте настройки проекта и вход в аккаунт.", file=sys.stderr)
             return 1
         if mobile_settings_fd is not None:
             verify_mobile(reading)
@@ -2854,22 +2854,27 @@ def entrypoint(args):
     except SharedResourceConflict as error:
         print(str(error), file=sys.stderr)
     except SubscriptionStatusTimeout:
-        print("读取 Claude 订阅状态超时，请稍后重试；现有登录信息已保留。", file=sys.stderr)
+        print("Не удалось вовремя прочитать состояние подписки Claude. Повторите попытку позже. Данные входа сохранены.", file=sys.stderr)
     except SubscriptionStatusError:
-        print("无法读取 Claude 订阅状态，请确认官方 CLI 可正常运行后重试；现有登录信息已保留。", file=sys.stderr)
+        print("Не удалось прочитать состояние подписки Claude. Убедитесь, что официальный CLI работает, и повторите попытку. Данные входа сохранены.", file=sys.stderr)
     except ClaudeCLIInstalling:
-        print("Claude Code 正在安装或更新，请等待完成后重试。", file=sys.stderr)
+        print("Claude Code устанавливается или обновляется. Дождитесь завершения и повторите попытку.", file=sys.stderr)
     except ClaudeCLINotInstalled:
-        print("未找到官方 Claude Code CLI，请先在环境中安装后重试。", file=sys.stderr)
+        print("Официальный Claude Code CLI не найден. Установите его в среде и повторите попытку.", file=sys.stderr)
     except _runtime["RuntimePathConflict"]:
-        print("终端运行路径发生冲突，原数据已保留，请同步环境组件后重试。", file=sys.stderr)
+        print("Конфликт путей запуска терминала. Данные сохранены. Синхронизируйте компоненты среды и повторите попытку.", file=sys.stderr)
     except (OSError, ValueError, subprocess.SubprocessError, TypeError) as error:
         # Record only the exception class and OS error name. The raw exception
         # can contain user paths, credentials, CLI arguments or callback URLs.
         kind = type(error).__name__
         os_error = errno.errorcode.get(getattr(error, "errno", None))
         print("account helper:", kind if os_error is None else f"{kind} {os_error}", file=sys.stderr)
-        print("准备终端或启动官方 Claude CLI 失败，请检查目录权限并同步环境组件后重试；现有登录信息已保留。", file=sys.stderr)
+        print(
+            "Не удалось подготовить терминал или запустить официальный Claude CLI. "
+            "Проверьте права на каталог, синхронизируйте компоненты среды и повторите попытку. "
+            "Данные входа сохранены.",
+            file=sys.stderr,
+        )
     return 1
 
 

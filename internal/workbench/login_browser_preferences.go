@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"context"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // A missing file means private. Only the root-controlled opt-out marker is
@@ -17,7 +17,7 @@ func linuxLoginPreferences(reuse bool) string {
 func (s *Server) syncLoginPreferences(ctx context.Context, reuse bool) error {
 	script := linuxLoginPreferences(reuse)
 	if _, err := s.guest(ctx, script); err != nil {
-		return errors.New("未能将登录浏览器设置同步到环境，请重新连接后重试")
+		return usererror.Russian("Не удалось синхронизировать настройки браузера для входа со средой. Подключитесь снова и повторите попытку.")
 	}
 	return nil
 }

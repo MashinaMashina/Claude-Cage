@@ -12,10 +12,11 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-var errGuestUpdateRequired = errors.New("环境组件需要更新，请先保存浏览器和编辑器中的修改。工作台终端与磁盘保留，编辑器内终端可能结束。")
-var errGuestRecoveryRequired = errors.New("环境组件清单缺失或上次更新中断，请重新启动环境以重建组件清单；恢复期间外网保持关闭。")
+var errGuestUpdateRequired = usererror.Russian("Компоненты среды требуют обновления. Сохраните изменения в браузере и редакторе. Терминалы рабочего пространства и диск сохранятся, а терминалы внутри редактора могут завершиться.")
+var errGuestRecoveryRequired = usererror.Russian("Список компонентов среды отсутствует или предыдущее обновление прервалось. Перезапустите среду, чтобы восстановить список. Во время восстановления доступ в интернет закрыт.")
 
 // Environments not yet updated keep these files under their former names.
 const guestConnectionSnapshot = `sudo cat /etc/workbench/browser-control.json 2>/dev/null || sudo cat /etc/claude-cage/browser-control.json; printf '\n'; cat "$HOME/.config/workbench/browser-password" 2>/dev/null || cat "$HOME/.config/claude-cage/browser-password"; printf '\n'; if sudo test -e /etc/workbench/components.updating || sudo test -e /etc/claude-cage/components.updating; then printf '{"updating":true}'; elif sudo test -f /etc/workbench/components.json; then sudo cat /etc/workbench/components.json; elif sudo test -f /etc/claude-cage/components.json; then sudo cat /etc/claude-cage/components.json; else printf 'null'; fi; if sudo test -e /etc/workbench/components.updating || sudo test -e /etc/claude-cage/components.updating; then printf '\nupdating'; fi`
@@ -28,7 +29,7 @@ func parseGuestConnection(data []byte) (guestCredentials, *cage.GuestManifest, e
 	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 3)
 	var credentials guestCredentials
 	if len(lines) != 3 || json.Unmarshal([]byte(lines[0]), &credentials) != nil || credentials.Token == "" || strings.TrimSpace(lines[1]) == "" {
-		return credentials, nil, errors.New("浏览器控制服务尚未安装")
+		return credentials, nil, usererror.Russian("Служба управления браузером ещё не установлена.")
 	}
 	credentials.VNCPassword = strings.TrimSpace(lines[1])
 	var manifest *cage.GuestManifest
@@ -189,7 +190,7 @@ func (s *Server) updateEnvironmentTools(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) synchronizeEnvironment() error {
 	if !s.vmRunning() {
-		return errors.New("请先启动 Cage 环境。")
+		return usererror.Russian("Сначала запустите среду Cage.")
 	}
 	s.mu.Lock()
 	recovering := s.guestManifest == nil || s.guestManifest.Updating
@@ -210,9 +211,9 @@ func (s *Server) synchronizeEnvironment() error {
 	s.ready = false
 	s.setGuestUpdateLocked(true, message+"；失败时可以重试。")
 	s.mu.Unlock()
-	s.setMessage("正在重启浏览器与编辑器组件，工作台终端保持运行…")
+	s.setMessage("Перезапуск компонентов браузера и редактора. Терминалы продолжают работать…")
 	if recovering {
-		s.setMessage("正在恢复环境组件并重建清单，工作台终端保持运行…")
+		s.setMessage("Восстановление компонентов среды и перестроение списка. Терминалы продолжают работать…")
 	}
 	if err := s.runCage("vm-start"); err != nil {
 		return err
@@ -234,14 +235,14 @@ func (s *Server) toolsNetworkAllowedLocked() bool {
 }
 func (s *Server) upgradeEnvironmentTools() error {
 	if !s.vmRunning() {
-		return errors.New("请先启动 Cage 环境。")
+		return usererror.Russian("Сначала запустите среду Cage.")
 	}
 	s.mu.Lock()
 	allowed := s.toolsNetworkAllowedLocked()
 	manifest := s.guestManifest
 	s.mu.Unlock()
 	if !allowed {
-		return errors.New("工作台正在退出，请稍后重试工具更新。")
+		return usererror.Russian("Рабочее пространство закрывается. Повторите обновление инструментов позже.")
 	}
 	if manifest == nil || manifest.Updating {
 		return errGuestRecoveryRequired
@@ -273,7 +274,7 @@ func (s *Server) upgradeEnvironmentTools() error {
 		s.mu.Unlock()
 		<-monitorDone
 	}
-	s.setMessage("正在更新 Chromium、编辑器和开发工具，工作台终端与磁盘保持运行…")
+	s.setMessage("Обновление Chromium, редактора и инструментов разработки. Терминалы и хранилище остаются доступны…")
 	err := s.runCage("update-tools")
 	finishMonitor()
 	if err != nil {

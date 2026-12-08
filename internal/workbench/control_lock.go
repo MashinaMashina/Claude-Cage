@@ -2,12 +2,12 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // The lock contains no credentials. Old Windows versions created it with the
@@ -20,7 +20,7 @@ func openControllerLock(profile string, flags int) (*os.File, error) {
 func openControlLockFile(path string, flags int) (*os.File, error) {
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
-			return nil, errors.New("控制锁必须是普通文件")
+			return nil, usererror.Russian("Файл блокировки управления должен быть обычным файлом.")
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -33,7 +33,7 @@ func openControlLockFile(path string, flags int) (*os.File, error) {
 	current, pathErr := os.Lstat(path)
 	if statErr != nil || pathErr != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
 		f.Close()
-		return nil, errors.New("控制锁路径已变化，请重试")
+		return nil, usererror.Russian("Путь к файлу блокировки управления изменился. Повторите попытку.")
 	}
 	return f, nil
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type desktopFileOpen struct {
@@ -29,7 +30,7 @@ type desktopFileOpen struct {
 // Both lexical traversal and a host-side symlink/junction out of the root are denied.
 func resolveFileWithinRoot(guest, rootHost, outsideErr, typeErr string) (string, bool, error) {
 	if !pathpkg.IsAbs(guest) || pathpkg.Clean(guest) != guest || strings.ContainsAny(guest, "\x00\\") {
-		return "", false, errors.New("文件位置无效")
+		return "", false, usererror.Russian("Недопустимое расположение файла.")
 	}
 	root := strings.TrimRight(guestPath(rootHost), "/")
 	if guest != root && !strings.HasPrefix(guest, root+"/") {
@@ -41,7 +42,7 @@ func resolveFileWithinRoot(guest, rootHost, outsideErr, typeErr string) (string,
 	}
 	target, err := paths.Resolve(filepath.Join(hostRoot, filepath.FromSlash(strings.TrimPrefix(guest, root))))
 	if err != nil {
-		return "", true, errors.New("文件已移动、删除或无法访问")
+		return "", true, usererror.Russian("Файл перемещён, удалён или недоступен.")
 	}
 	relative, err := filepath.Rel(hostRoot, target)
 	_, inside := paths.In(paths.Host(target), paths.Host(hostRoot))
@@ -59,7 +60,7 @@ func resolveFileWithinRoot(guest, rootHost, outsideErr, typeErr string) (string,
 // Both lexical traversal and a host-side symlink out of the project are denied.
 func resolveProjectFilePath(guest string, projects []string) (string, error) {
 	if !pathpkg.IsAbs(guest) || pathpkg.Clean(guest) != guest || strings.ContainsAny(guest, "\x00\\") {
-		return "", errors.New("文件位置无效")
+		return "", usererror.Russian("Недопустимое расположение файла.")
 	}
 	for _, project := range projects {
 		if isClientMountPath(project) {
@@ -75,7 +76,7 @@ func resolveProjectFilePath(guest string, projects []string) (string, error) {
 			return target, err
 		}
 	}
-	return "", errors.New("只能打开 Cage 项目目录中的文件和文件夹")
+	return "", usererror.Russian("Открывать можно только файлы и папки из каталога проекта Cage.")
 }
 
 func resolveDownloadDirFilePath(guest, envDir string) (string, bool, error) {
@@ -94,13 +95,13 @@ func resolveDownloadDirFilePath(guest, envDir string) (string, bool, error) {
 		}
 		target, err := paths.Resolve(filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(guest, guestRoot))))
 		if err != nil {
-			return "", true, errors.New("文件已移动、删除或无法访问")
+			return "", true, usererror.Russian("Файл перемещён, удалён или недоступен.")
 		}
 		// Anchor the grant to the environment. Downloads itself is guest-writable
 		// and can have been replaced since the file was published.
 		relative, err := filepath.Rel(root, target)
 		if err != nil || (relative != "." && !filepath.IsLocal(relative)) {
-			return "", true, errors.New("文件指向下载目录之外，无法打开")
+			return "", true, usererror.Russian("Файл находится вне каталога загрузок. Открыть его нельзя.")
 		}
 		return target, true, nil
 	}
@@ -110,7 +111,7 @@ func resolveDownloadDirFilePath(guest, envDir string) (string, bool, error) {
 func safeDownloadOpenTarget(target string) (string, string, error) {
 	info, err := os.Stat(target)
 	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
-		return "", "", errors.New("文件已移动、删除或无法访问")
+		return "", "", usererror.Russian("Файл перемещён, удалён или недоступен.")
 	}
 	if info.IsDir() {
 		return target, "open", nil
@@ -122,7 +123,7 @@ func safeDownloadOpenTarget(target string) (string, string, error) {
 
 func (s *Server) resolveDesktopDownloadOpen(downloadID, guest string, directory bool) (string, string, error) {
 	if !browserFileID.MatchString(downloadID) {
-		return "", "", errors.New("下载标识无效")
+		return "", "", usererror.Russian("Недопустимый идентификатор загрузки.")
 	}
 	if saved, err := readSavedDownload(s.profile, downloadID); err == nil {
 		if file, openErr := openDownloadedFile(saved.Path); openErr == nil {
@@ -145,7 +146,7 @@ func (s *Server) resolveDesktopDownloadOpen(downloadID, guest string, directory 
 		return "", "", err
 	}
 	if !matched {
-		return "", "", errors.New("文件已移动、删除或无法访问")
+		return "", "", usererror.Russian("Файл перемещён, удалён или недоступен.")
 	}
 	return safeDownloadOpenTarget(target)
 }
@@ -160,7 +161,7 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !browserFileID.MatchString(input.ID) || (input.Stage != "claim" && input.Stage != "complete") {
-		http.Error(w, "文件打开请求无效", 400)
+		russianHTTPError(w, "Недопустимый запрос на открытие файла.", 400)
 		return
 	}
 	if !s.fileTargetReady("desktop", "") {
@@ -188,7 +189,7 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 	if message, _ := result["error"].(string); message != "" {
 		err = errors.New(message)
 	} else if action != "open" && action != "reveal" {
-		err = errors.New("文件打开操作无效")
+		err = usererror.Russian("Недопустимое действие при открытии файла.")
 	} else if downloadID != "" {
 		target, action, err = s.resolveDesktopDownloadOpen(downloadID, guest, directory)
 	} else if resolved, matched, resolveErr := resolveDownloadDirFilePath(guest, s.environmentDir()); matched {
@@ -218,7 +219,7 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 // supplies only an opaque ID; the authenticated local controller owns its path.
 func DesktopFileForConnection(configPath, connectionID, id string) (map[string]any, error) {
 	if !browserFileID.MatchString(id) {
-		return nil, errors.New("文件打开标识无效")
+		return nil, usererror.Russian("Недопустимый идентификатор открытия файла.")
 	}
 	client, err := connectController(filepath.Dir(configPath))
 	if err != nil {
@@ -228,7 +229,7 @@ func DesktopFileForConnection(configPath, connectionID, id string) (map[string]a
 	entry, _ := url.Parse(client.launch.URL)
 	status, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
 	if err != nil || status != 200 {
-		return nil, errors.New("无法连接文件操作会话")
+		return nil, usererror.Russian("Не удалось подключиться к сессии работы с файлами.")
 	}
 	connection, err := client.bindConnection(connectionID)
 	if err != nil {
@@ -243,9 +244,9 @@ func DesktopFileForConnection(configPath, connectionID, id string) (map[string]a
 		return map[string]any{"handled": true}, nil
 	}
 	if connection.Mode == "remote" {
-		err = errors.New("此文件位于远程环境，请先在下载列表中保存到本机")
+		err = usererror.Russian("Этот файл находится в удалённой среде. Сначала сохраните его на компьютере из списка загрузок.")
 	} else if request.ID != id || !filepath.IsAbs(request.Path) || (request.Action != "open" && request.Action != "reveal") {
-		err = errors.New("文件打开响应无效")
+		err = usererror.Russian("Недопустимый ответ при открытии файла.")
 	} else {
 		err = openHostFile(request.Path, request.Action)
 	}
@@ -270,12 +271,12 @@ func desktopOpenCall(client *controllerClient, input map[string]string, output a
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.client.Do(request)
 	if err != nil {
-		return errors.New("文件操作连接已中断，请重新打开")
+		return usererror.Russian("Подключение для работы с файлом прервано. Откройте файл снова.")
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, 65537))
 	if err != nil || len(data) > 65536 {
-		return errors.New("文件操作响应无效")
+		return usererror.Russian("Недопустимый ответ на файловую операцию.")
 	}
 	if response.StatusCode != http.StatusOK {
 		message := strings.TrimSpace(string(data))
@@ -285,7 +286,7 @@ func desktopOpenCall(client *controllerClient, input map[string]string, output a
 		return errors.New(message)
 	}
 	if output != nil && json.Unmarshal(data, output) != nil {
-		return errors.New("文件操作响应无效")
+		return usererror.Russian("Недопустимый ответ на файловую операцию.")
 	}
 	return nil
 }
@@ -307,7 +308,7 @@ func hostOpenCommand(ctx context.Context, platform, path string, directory bool)
 func openHostFile(path, action string) error {
 	info, err := os.Stat(path)
 	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
-		return errors.New("文件已移动、删除或无法访问")
+		return usererror.Russian("Файл перемещён, удалён или недоступен.")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

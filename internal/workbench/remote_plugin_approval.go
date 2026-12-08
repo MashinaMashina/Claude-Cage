@@ -285,17 +285,17 @@ func formatApprovalScope(scope desktop.Scope) string {
 // into a bidirectional approval stream for host/guest tool confirmations.
 func (s *Server) remoteApprovalChannel(w http.ResponseWriter, r *http.Request) {
 	if !s.hasRemoteDesktopView(r) {
-		http.Error(w, "需要远程桌面客户端身份", http.StatusForbidden)
+		russianHTTPError(w, "Требуется подключение от клиента удалённого рабочего стола.", http.StatusForbidden)
 		return
 	}
 	if !httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade") ||
 		!strings.EqualFold(r.Header.Get("Upgrade"), remoteApprovalProtocol) {
-		http.Error(w, "需要升级到审批通道", http.StatusUpgradeRequired)
+		russianHTTPError(w, "Требуется переключение на канал подтверждений.", http.StatusUpgradeRequired)
 		return
 	}
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		http.Error(w, "无法建立审批通道", http.StatusInternalServerError)
+		russianHTTPError(w, "Не удалось установить канал подтверждений.", http.StatusInternalServerError)
 		return
 	}
 	if _, err := io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+remoteApprovalProtocol+"\r\n\r\n"); err != nil {

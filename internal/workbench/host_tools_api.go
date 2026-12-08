@@ -17,6 +17,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -301,11 +302,11 @@ func (s *Server) removeHostPlugin(name string) error {
 // setAsideHostPlugin moves the plugin's folder away and says where to.
 func (s *Server) setAsideHostPlugin(name string) (string, error) {
 	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
-		return "", errors.New("插件名称无效")
+		return "", usererror.Russian("Недопустимое имя плагина.")
 	}
 	source := filepath.Join(s.hostPluginDir(), name)
 	if info, err := os.Lstat(source); err != nil || !info.IsDir() {
-		return "", errors.New("没有找到这个插件")
+		return "", usererror.Russian("Плагин не найден.")
 	}
 	aside := filepath.Join(s.profile, "plugins-removed")
 	if err := os.MkdirAll(aside, 0o700); err != nil {
@@ -320,10 +321,10 @@ func (s *Server) setAsideHostPlugin(name string) (string, error) {
 func (s *Server) setHostPluginOn(name string, on bool) error {
 	if name != hostCommandsPlugin {
 		if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
-			return errors.New("插件名称无效")
+			return usererror.Russian("Недопустимое имя плагина.")
 		}
 		if info, err := os.Lstat(filepath.Join(s.hostPluginDir(), name)); err != nil || !info.IsDir() {
-			return errors.New("没有找到这个插件")
+			return usererror.Russian("Плагин не найден.")
 		}
 	}
 	return s.recordHostPluginOn(name, on)
@@ -358,7 +359,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 			// open project folder is passed.
 			real, ok := s.hostToolProject(project)
 			if !ok {
-				return errors.New("请选择一个已打开的项目")
+				return usererror.Russian("Выберите один из открытых проектов.")
 			}
 			return grants.grant(hostGrantProject+real, []string{"commands"})
 		}
@@ -375,7 +376,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 		return nil
 	}
 	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
-		return errors.New("插件名称无效")
+		return usererror.Russian("Недопустимое имя плагина.")
 	}
 	if !always {
 		if err := grants.revokePlugin(name); err != nil {
@@ -386,7 +387,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	}
 	manifest, err := hostbridge.LoadManifest(filepath.Join(s.hostPluginDir(), name))
 	if err != nil || manifest.Name != name {
-		return errors.New("没有找到这个插件")
+		return usererror.Russian("Плагин не найден.")
 	}
 	return grants.grant(hostGrantPlugin+name, manifest.Permissions)
 }
@@ -454,15 +455,15 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请在受信任的 Cage 窗口更改主机工具", http.StatusForbidden)
+		russianHTTPError(w, "Измените инструменты хоста в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "此环境不支持主机工具", http.StatusConflict)
+		russianHTTPError(w, "Эта среда не поддерживает инструменты хоста.", http.StatusConflict)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在执行其他操作，请稍后再试", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	defer s.op.Unlock()
@@ -470,13 +471,13 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	previous, ready, closing := s.preferences, s.ready, s.closing
 	s.mu.Unlock()
 	if closing {
-		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
+		russianHTTPError(w, "Сервис завершает работу", http.StatusServiceUnavailable)
 		return
 	}
 	commandsSwitch := body.Plugin == hostCommandsPlugin && body.On != nil
 	if body.Plugin == hostCommandsPlugin && body.Always != nil && *body.Always &&
 		(commandsSwitch && !*body.On || body.Enabled != nil && !*body.Enabled) {
-		http.Error(w, "无法在停用主机模式的同时授予权限", http.StatusBadRequest)
+		russianHTTPError(w, "Нельзя выдать разрешение одновременно с отключением режима хоста.", http.StatusBadRequest)
 		return
 	}
 	next := previous
@@ -743,18 +744,18 @@ func (s *Server) installFromMarket(ctx context.Context, name string, replace boo
 	}
 	index := slices.IndexFunc(entries, func(entry hostbridge.MarketEntry) bool { return entry.Name == name })
 	if index < 0 {
-		return errors.New("插件市场里没有这个插件")
+		return usererror.Russian("В каталоге плагинов нет этого плагина.")
 	}
 	if !entries[index].Supported() {
-		return errors.New("这个插件不支持此系统")
+		return usererror.Russian("Плагин не поддерживает эту систему.")
 	}
 	if !entries[index].EngineSatisfied(version.Version) {
-		return errors.New("需要更新 Cage 才能安装这个插件")
+		return usererror.Russian("Для установки плагина обновите Cage.")
 	}
 	aside := ""
 	if _, statErr := os.Lstat(filepath.Join(s.hostPluginDir(), name)); statErr == nil {
 		if !replace {
-			return errors.New("这个插件已经安装")
+			return usererror.Russian("Этот плагин уже установлен.")
 		}
 		// Stop the plugin's program before its folder moves.
 		s.closeHostTools()

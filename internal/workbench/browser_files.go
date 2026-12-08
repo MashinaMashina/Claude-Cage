@@ -15,6 +15,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const browserFileLimit int64 = 2 << 30
@@ -31,7 +32,7 @@ func browserDownloadName(name string) bool {
 func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 	id, name := r.PathValue("id"), r.URL.Query().Get("name")
 	if !browserFileID.MatchString(id) || !browserFileName(name) {
-		http.Error(w, "文件名或上传窗口无效", 400)
+		russianHTTPError(w, "Недопустимое имя файла или окно загрузки.", 400)
 		return
 	}
 	if r.ContentLength > browserFileLimit {
@@ -53,11 +54,11 @@ func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 		} `json:"uploads"`
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		writeAppError(w, err, http.StatusBadGateway)
 		return
 	}
 	if json.Unmarshal(snapshot, &state) != nil {
-		http.Error(w, "无法连接上传窗口", 502)
+		russianHTTPError(w, "Не удалось подключиться к окну загрузки.", 502)
 		return
 	}
 	found := false
@@ -104,7 +105,7 @@ func (s *Server) proxyBrowserFile(w http.ResponseWriter, r *http.Request, token,
 			return
 		}
 		if len(receipt) > maxReceipt {
-			http.Error(w, "浏览器上传响应过大，请先核对文件是否已收到。", http.StatusBadGateway)
+			russianHTTPError(w, "Ответ браузера при загрузке слишком велик. Проверьте, был ли получен файл.", http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -130,7 +131,7 @@ type browserDownloadInfo struct {
 
 func (s *Server) downloadInfo(ctx context.Context, id string) (browserDownloadInfo, error) {
 	if !browserFileID.MatchString(id) {
-		return browserDownloadInfo{}, errors.New("下载标识无效")
+		return browserDownloadInfo{}, usererror.Russian("Недопустимый идентификатор загрузки.")
 	}
 	if saved, err := readSavedDownload(s.profile, id); err == nil {
 		return browserDownloadInfo{ID: id, Name: saved.Name, Path: saved.Path, State: "saved"}, nil
@@ -139,7 +140,7 @@ func (s *Server) downloadInfo(ctx context.Context, id string) (browserDownloadIn
 	ready, token := s.ready, s.credentials.Token
 	s.mu.Unlock()
 	if !ready {
-		return browserDownloadInfo{}, errors.New("请先启动环境或从已保存的位置打开文件")
+		return browserDownloadInfo{}, usererror.Russian("Запустите среду или откройте файл из сохранённого расположения.")
 	}
 	item, err := s.guestDownloadInfo(ctx, token, id)
 	if err != nil {
@@ -149,7 +150,7 @@ func (s *Server) downloadInfo(ctx context.Context, id string) (browserDownloadIn
 		root := s.environmentDir()
 		expected := strings.TrimRight(guestPath(root), "/") + "/Downloads/" + item.Name
 		if item.Path != expected {
-			return browserDownloadInfo{}, errors.New("下载保存位置无效")
+			return browserDownloadInfo{}, usererror.Russian("Недопустимое место сохранения загрузки.")
 		}
 		item.Path = filepath.Join(root, "Downloads", item.Name)
 		if err = rememberDownload(s.profile, SavedDownload{ID: id, Name: item.Name, Path: item.Path}, true); err != nil {
@@ -185,13 +186,13 @@ func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (brows
 			Downloads []browserDownloadInfo `json:"downloads"`
 		}
 		if json.Unmarshal(data, &state) != nil {
-			failures = append(failures, errors.New("下载列表无效"))
+			failures = append(failures, usererror.Russian("Недопустимый список загрузок."))
 			continue
 		}
 		for _, item := range state.Downloads {
 			if item.ID == id {
 				if !browserDownloadName(item.Name) {
-					return browserDownloadInfo{}, errors.New("下载文件记录无效")
+					return browserDownloadInfo{}, usererror.Russian("Недопустимая запись загруженного файла.")
 				}
 				item.Target = target
 				return item, nil
@@ -201,7 +202,7 @@ func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (brows
 	if len(failures) != 0 {
 		return browserDownloadInfo{}, errors.Join(failures...)
 	}
-	return browserDownloadInfo{}, errors.New("下载记录已不存在，请从原应用重新下载")
+	return browserDownloadInfo{}, usererror.Russian("Запись о загрузке больше не существует. Повторите загрузку из исходного приложения.")
 }
 
 func (s *Server) browserDownload(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +212,7 @@ func (s *Server) browserDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.downloadInfo(r.Context(), r.PathValue("id"))
 	if err != nil {
-		http.Error(w, err.Error(), 409)
+		writeAppError(w, err, 409)
 		return
 	}
 	if r.PathValue("action") != "content" {
@@ -257,7 +258,7 @@ func (reader cancelableDownload) Read(buffer []byte) (int, error) {
 func openDownloadedFile(path string) (*os.File, error) {
 	before, err := os.Lstat(path)
 	if err != nil || !before.Mode().IsRegular() {
-		return nil, errors.New("下载文件不可用")
+		return nil, usererror.Russian("Загруженный файл недоступен.")
 	}
 	dir := filepath.Clean(filepath.Dir(path))
 	parent, err := filepath.EvalSymlinks(dir)
@@ -265,7 +266,7 @@ func openDownloadedFile(path string) (*os.File, error) {
 		return nil, err
 	}
 	if !paths.Equal(paths.Host(filepath.Clean(parent)), paths.Host(dir)) {
-		return nil, errors.New("下载目录已被替换")
+		return nil, usererror.Russian("Каталог загрузок был заменён.")
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -274,7 +275,7 @@ func openDownloadedFile(path string) (*os.File, error) {
 	after, err := file.Stat()
 	if err != nil || !os.SameFile(before, after) {
 		file.Close()
-		return nil, errors.New("下载文件已变化")
+		return nil, usererror.Russian("Загруженный файл изменился.")
 	}
 	return file, nil
 }

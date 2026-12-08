@@ -12,7 +12,7 @@ import (
 func (s *Server) clientSSHConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "请求方法不支持", http.StatusMethodNotAllowed)
+		russianHTTPError(w, "Этот метод запроса не поддерживается.", http.StatusMethodNotAllowed)
 		return
 	}
 	var input struct {

@@ -16,20 +16,21 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 func (s *Server) diagnosticStatus(w http.ResponseWriter, r *http.Request) {
 	info, err := diagnostics.New(s.profile).Info()
 	if err != nil {
-		requestError(w, errors.New("无法读取诊断日志，请检查本机存储权限和剩余空间"))
+		russianRequestError(w, "Не удалось прочитать диагностический журнал. Проверьте права доступа и свободное место на диске.")
 		return
 	}
 	jsonReply(w, info)
 }
 func (s *Server) diagnosticEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.diagnosticReports.admit(60, time.Minute, time.Now()) {
-		http.Error(w, "诊断上报过于频繁", http.StatusTooManyRequests)
+		russianHTTPError(w, "Диагностические отчёты отправляются слишком часто.", http.StatusTooManyRequests)
 		return
 	}
 
@@ -42,18 +43,18 @@ func (s *Server) diagnosticEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if event.Source != "frontend" && event.Source != "react" {
-		http.Error(w, "日志来源无效", 400)
+		russianHTTPError(w, "Недопустимый источник журнала.", 400)
 		return
 	}
 	if err := diagnostics.New(s.profile).Record(event.Level, event.Source, event.Message); err != nil {
-		http.Error(w, "诊断日志写入失败", 503)
+		russianHTTPError(w, "Не удалось записать диагностический журнал.", 503)
 		return
 	}
 	jsonReply(w, map[string]bool{"ok": true})
 }
 func (s *Server) diagnosticExport(w http.ResponseWriter, r *http.Request) {
 	if !s.diagnosticMu.TryLock() {
-		http.Error(w, "正在导出另一份诊断包，请稍候", 409)
+		russianHTTPError(w, "Уже экспортируется другой пакет диагностики. Подождите.", 409)
 		return
 	}
 	defer s.diagnosticMu.Unlock()
@@ -88,7 +89,7 @@ CAGE_DIAGNOSTIC_JOURNAL`)
 	}
 	var bundle bytes.Buffer
 	if err := diagnostics.New(s.profile).Export(&bundle, version.Version, guest, guestState); err != nil {
-		requestError(w, errors.New("诊断包生成失败，请检查存储权限和剩余空间"))
+		russianRequestError(w, "Не удалось создать пакет диагностики. Проверьте права доступа и свободное место на диске.")
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
@@ -115,7 +116,7 @@ func ExportAgentDiagnostics(configPath, destination string) error {
 
 func exportDiagnostics(configPath, connectionID, destination string, agentLocal bool) error {
 	if !filepath.IsAbs(destination) {
-		return errors.New("请选择本机绝对保存路径")
+		return usererror.Russian("Выберите абсолютный путь для сохранения на этом компьютере.")
 	}
 	profile := filepath.Dir(configPath)
 	store := diagnostics.New(profile)
@@ -140,7 +141,7 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 		}
 		if e != nil {
 			if connectionID != "" && connectionID != "local" {
-				return errors.New("远程连接不可用，无法导出云端诊断包")
+				return usererror.Russian("Удалённое подключение недоступно. Экспорт облачного пакета диагностики невозможен.")
 			}
 			if e := store.ImportLegacy(profile); e != nil {
 				return e
@@ -156,7 +157,7 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 			ticket := parsed.Fragment
 			code, e := c.call("POST", "/api/session", map[string]string{"token": ticket}, nil)
 			if e != nil || code != 200 {
-				return errors.New("无法创建诊断导出会话，请重新打开 Cage")
+				return usererror.Russian("Не удалось создать сессию экспорта диагностики. Откройте Cage снова.")
 			}
 			if _, err := c.bindConnection(connectionID); err != nil {
 				return err
@@ -173,14 +174,14 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 		}
 		defer response.Body.Close()
 		if response.StatusCode != 200 {
-			return errors.New("诊断包导出未完成，请重新打开 Cage 后重试")
+			return usererror.Russian("Экспорт пакета диагностики не завершился. Откройте Cage снова и повторите попытку.")
 		}
 		if response.Header.Get("Content-Type") != "application/zip" {
-			return errors.New("当前后台尚不支持诊断导出，请重启应用")
+			return usererror.Russian("Этот бэкенд ещё не поддерживает экспорт диагностики. Перезапустите приложение.")
 		}
 		n, e := io.Copy(f, io.LimitReader(response.Body, (MaxDiagnosticBundle+1)))
 		if n > MaxDiagnosticBundle {
-			return errors.New("诊断包超过允许大小")
+			return usererror.Russian("Пакет диагностики превышает допустимый размер.")
 		}
 		return e
 	}
@@ -197,7 +198,7 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 	}
 	archive, err := zip.OpenReader(temp)
 	if err != nil {
-		return errors.New("诊断包未完整生成，请重新导出")
+		return usererror.Russian("Пакет диагностики сформирован не полностью. Экспортируйте его снова.")
 	}
 	_ = archive.Close()
 	if agentLocal {
@@ -205,7 +206,7 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 	}
 	// Never follow a destination symlink or replace a directory.
 	if st, e := os.Lstat(destination); e == nil && !st.Mode().IsRegular() {
-		return errors.New("请选择普通文件作为保存位置")
+		return usererror.Russian("Выберите обычный файл для сохранения.")
 	}
 	return os.Rename(temp, destination)
 }

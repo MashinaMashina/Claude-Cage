@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // Only the local launcher possesses the controller token. Its independent
@@ -69,7 +70,7 @@ type trustedLoginReply struct {
 
 func (d *desktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "需要 POST 请求", 405)
+		russianHTTPError(w, "Требуется запрос POST.", 405)
 		return
 	}
 	var in trustedLoginRequest
@@ -81,24 +82,24 @@ func (d *desktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request) {
 	session, remote, err := d.acquire(in.ConnectionID)
 	local, ok := d.local.(*desktopLocal)
 	if err != nil || remote || !ok {
-		http.Error(w, "请返回当前本机工作台", 409)
+		russianHTTPError(w, "Вернитесь в локальное рабочее пространство.", 409)
 		return
 	}
 	c, err := openController(local.profile)
 	if err != nil {
-		http.Error(w, "本机后台无法连接", 503)
+		russianHTTPError(w, "Не удалось подключиться к локальному бэкенду.", 503)
 		return
 	}
 	defer c.close()
 	if c.origin != session.Origin {
-		http.Error(w, "本机后台已切换", 409)
+		russianHTTPError(w, "Локальный бэкенд изменился.", 409)
 		return
 	}
 	in.Token, in.InstanceID = c.record.Token, session.Manifest.InstanceID
 	var reply trustedLoginReply
 	status, err := c.callContext(r.Context(), "POST", "/api/desktop-local/trusted-login", in, &reply)
 	if err != nil || status != http.StatusOK {
-		http.Error(w, "本机后台未接受登录请求，请确认已更新 Cage", 409)
+		russianHTTPError(w, "Локальный бэкенд не принял запрос входа. Убедитесь, что Cage обновлён.", 409)
 		return
 	}
 	if reply.Error != "" {
@@ -119,7 +120,7 @@ func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	_, finish, err := s.beginActivity(r.Context())
 	if err != nil {
-		http.Error(w, "后台正在更新", 503)
+		russianHTTPError(w, "Бэкенд обновляется.", 503)
 		return
 	}
 	defer finish()
@@ -132,7 +133,7 @@ func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
 		base = os.Getenv("LOCALAPPDATA")
 	}
 	if !filepath.IsAbs(base) {
-		err = errors.New("无法确定本机系统用户配置目录")
+		err = usererror.Russian("Не удалось определить каталог конфигурации пользователя системы.")
 	}
 	if err == nil {
 		err = s.account.trustedLogin(in.Action, in.Password, filepath.Join(base, "Cage", "trusted-local"))
@@ -150,7 +151,7 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 	switch action {
 	case "create":
 		if a.record != nil {
-			return errors.New("已有账户，请使用原登录方式")
+			return usererror.Russian("Аккаунт уже существует. Воспользуйтесь исходным способом входа.")
 		}
 		record := &accountRecord{Version: 1, Username: "本机用户", TrustedDevice: randomToken()}
 		secret := randomToken()
@@ -166,18 +167,18 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 		// Store the wrapping credential first. A crash cannot publish a record
 		// whose credential has not been persisted.
 		if err := writePrivate(path, secret); err != nil {
-			return errors.New("无法保存当前系统用户的信任凭据")
+			return usererror.Russian("Не удалось сохранить доверенные данные текущего пользователя системы.")
 		}
 		if err := writePrivate(a.path, record); err != nil {
 			_ = os.Remove(path)
-			return errors.New("无法保存本机工作区")
+			return usererror.Russian("Не удалось сохранить локальное рабочее пространство.")
 		}
 		a.record = record
 		a.setKey(append([]byte(nil), key...))
 		a.trustedSession = true
 	case "enable":
 		if a.record == nil || a.record.TrustedDevice != "" || len(a.key) != 32 {
-			return errors.New("请先用本机账户登录")
+			return usererror.Russian("Сначала войдите с локальным аккаунтом.")
 		}
 		if time.Now().Before(a.nextAttempt) {
 			return errors.New("请稍后再试")
@@ -213,11 +214,11 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 		delete(record.Devices, "automatic")
 		path := filepath.Join(devices, device.ID+".json")
 		if err = writePrivate(path, secret); err != nil {
-			return errors.New("无法保存本机信任凭据")
+			return usererror.Russian("Не удалось сохранить доверенные данные этого компьютера.")
 		}
 		if err = writePrivate(a.path, &record); err != nil {
 			_ = os.Remove(path)
-			return errors.New("本机信任未能保存")
+			return usererror.Russian("Не удалось сохранить доверие к этому компьютеру.")
 		}
 		previous := a.record.TrustedUnlock
 		a.record = &record
@@ -236,12 +237,12 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 		record.Devices = maps.Clone(record.Devices)
 		delete(record.Devices, "automatic")
 		if err := writePrivate(a.path, &record); err != nil {
-			return errors.New("本机信任未能关闭")
+			return usererror.Russian("Не удалось отключить доверие к этому компьютеру.")
 		}
 		a.record = &record
 	case "resume":
 		if a.record == nil || (a.record.TrustedDevice == "" && a.record.TrustedUnlock == nil) || a.record.RequireAuthentication {
-			return errors.New("请使用原有账户验证方式")
+			return usererror.Russian("Воспользуйтесь исходным способом подтверждения аккаунта.")
 		}
 		if len(a.key) == 32 {
 			return nil
@@ -252,18 +253,18 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 		}
 		path := filepath.Join(devices, id+".json")
 		if err := host.CheckPrivateFile(path); err != nil {
-			return errors.New("找不到当前系统用户的私有信任凭据，请恢复备份")
+			return usererror.Russian("Закрытые доверенные данные текущего пользователя системы не найдены. Восстановите резервную копию.")
 		}
 		data, err := os.ReadFile(path)
 		var secret string
 		if err != nil || len(data) > 128 || json.Unmarshal(data, &secret) != nil || len(secret) != 64 {
-			return errors.New("本机信任凭据无法读取，请恢复备份")
+			return usererror.Russian("Не удалось прочитать локальные доверенные данные. Восстановите резервную копию.")
 		}
 		var key []byte
 		if device := a.record.TrustedUnlock; device != nil {
 			raw, decodeErr := hex.DecodeString(secret)
 			if decodeErr != nil {
-				return errors.New("本机信任凭据无效")
+				return usererror.Russian("Локальные доверенные данные недействительны.")
 			}
 			defer clear(raw)
 			aead, cipherErr := deviceAEAD(raw)
@@ -275,13 +276,13 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 			key, err = openAccountKey(a.record, secret)
 		}
 		if err != nil {
-			return errors.New("信任凭据与工作区不匹配，请恢复备份")
+			return usererror.Russian("Доверенные данные относятся к другому рабочему пространству. Восстановите резервную копию.")
 		}
 		a.setKey(key)
 		a.trustedSession = true
 	case "protect":
 		if a.record == nil || a.record.TrustedDevice == "" || len(a.key) != 32 {
-			return errors.New("请先在受信任的本机进入工作区")
+			return usererror.Russian("Сначала откройте рабочее пространство на доверенном компьютере.")
 		}
 		if err := validAccountPassword(password); err != nil {
 			return err
@@ -292,11 +293,11 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 			return err
 		}
 		if err := writePrivate(a.path, &record); err != nil {
-			return errors.New("密码未能保存，仍可使用本机登录")
+			return usererror.Russian("Не удалось сохранить пароль. Вход на этом компьютере по-прежнему доступен.")
 		}
 		a.record = &record
 	default:
-		return errors.New("未知的信任登录操作")
+		return usererror.Russian("Неизвестная операция доверенного входа.")
 	}
 	return nil
 }

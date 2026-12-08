@@ -12,6 +12,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
@@ -105,10 +106,10 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 	var launch launchResponse
 	code, err = c.call("POST", "/api/launch", map[string]any{"token": c.record.Token, "trusted_view": true}, &launch)
 	if err != nil || code != http.StatusOK || launch.Controller.PID != result.Controller.PID {
-		return DesktopResult{}, errors.New("无法为桌面窗口建立本机会话")
+		return DesktopResult{}, usererror.Russian("Не удалось создать локальную сессию для окна приложения.")
 	}
 	if u, err := url.Parse(launch.URL); err != nil || u.Scheme+"://"+u.Host != c.origin || u.User != nil || u.Fragment == "" {
-		return DesktopResult{}, errors.New("桌面连接服务返回了无效入口")
+		return DesktopResult{}, usererror.Russian("Служба подключения рабочего стола вернула недопустимый адрес.")
 	}
 	result.URL = launch.URL
 	return result, nil

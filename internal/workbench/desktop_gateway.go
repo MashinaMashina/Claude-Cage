@@ -12,6 +12,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // The shell owns connection views. The local controller owns its workload,
@@ -36,9 +37,9 @@ type DesktopLocalStatus struct {
 }
 
 var (
-	errDesktopLocalLocked = errors.New("请先切回本机解锁账户，再停止本机环境")
-	errViewChanged        = errors.New("工作环境已切换，请刷新后重试")
-	errCandidateChanged   = errors.New("候选连接已取消或发生变化，请重新选择")
+	errDesktopLocalLocked = usererror.Russian("Чтобы остановить локальную среду, сначала переключитесь на неё и разблокируйте аккаунт.")
+	errViewChanged        = usererror.Russian("Рабочая среда изменилась. Обновите состояние и повторите попытку.")
+	errCandidateChanged   = usererror.Russian("Выбранное подключение изменилось или было отменено. Выберите подключение снова.")
 )
 
 type desktopCandidate struct {
@@ -87,7 +88,7 @@ func (t *desktopTarget) acquire() (*remotehost.Session, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.session == nil || t.ctx.Err() != nil || t.session.Context.Err() != nil {
-		return nil, errors.New("本机工作台尚未连接")
+		return nil, usererror.Russian("Локальное рабочее пространство ещё не подключено.")
 	}
 	return t.session, nil
 }
@@ -197,7 +198,7 @@ func (d *desktopGateway) prepare(in switchRequest) (*desktopCandidate, error) {
 		return nil, err
 	}
 	if d.pending != nil {
-		return nil, errors.New("请先取消当前候选连接")
+		return nil, usererror.Russian("Сначала отмените текущее выбранное подключение.")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &desktopTarget{mode: in.Mode, ctx: ctx, cancel: cancel}
@@ -215,12 +216,12 @@ func (d *desktopGateway) prepare(in switchRequest) (*desktopCandidate, error) {
 	case "local":
 		if d.active != nil && d.active.mode == "local" && d.active.state().State == "connected" {
 			t.close()
-			return nil, errors.New("已连接当前本机工作台")
+			return nil, usererror.Russian("Локальное рабочее пространство уже подключено.")
 		}
 		t.id = randomToken()
 		if d.local == nil {
 			t.close()
-			return nil, errors.New("本机运行组件不可用")
+			return nil, usererror.Russian("Локальные компоненты среды недоступны.")
 		}
 		t.localDone = make(chan struct{})
 		go func() {
@@ -238,7 +239,7 @@ func (d *desktopGateway) prepare(in switchRequest) (*desktopCandidate, error) {
 		}()
 	default:
 		t.close()
-		return nil, errors.New("请选择本机或远程主机")
+		return nil, usererror.Russian("Выберите локальный или удалённый компьютер.")
 	}
 	d.mu.Lock()
 	d.pending = t
@@ -290,14 +291,14 @@ func (d *desktopGateway) discard(t *desktopTarget) {
 
 func (d *desktopGateway) stopLocal(ctx context.Context, expected string) error {
 	if d.local == nil || expected == "" {
-		return errors.New("无法确认本机后台身份，请刷新本机状态")
+		return usererror.Russian("Не удалось подтвердить подлинность локального бэкенда. Обновите локальное состояние.")
 	}
 	st, err := d.local.Status(ctx)
 	if err != nil {
 		return err
 	}
 	if !st.Known || st.ControllerID != expected {
-		return errors.New("本机后台已变化，请刷新状态后再停止")
+		return usererror.Russian("Локальный бэкенд изменился. Обновите состояние перед остановкой.")
 	}
 	return d.local.Release(ctx, st, true)
 }
@@ -335,11 +336,11 @@ func suspendLocalView(ctx context.Context, t *desktopTarget) error {
 	req.Header.Set("Content-Type", "application/json")
 	response, err := session.Client.Do(req)
 	if err != nil {
-		return errors.New("未能锁定本机会话，请重新连接本机工作台")
+		return usererror.Russian("Не удалось заблокировать локальную сессию. Подключитесь к локальному рабочему пространству снова.")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusLocked {
-		return errors.New("本机工作台未确认账户锁定")
+		return usererror.Russian("Локальное рабочее пространство не подтвердило блокировку аккаунта.")
 	}
 	return nil
 }
@@ -359,7 +360,7 @@ func (d *desktopGateway) leaveLocal(ctx context.Context, in switchRequest, old *
 		}
 		st, err := d.local.Status(ctx)
 		if err != nil || !st.Known || st.Running || st.Busy || st.LiveTerminals > 0 {
-			return errors.New("本机环境可能仍有任务，请选择保留运行或停止本机")
+			return usererror.Russian("Локальная среда может выполнять задачи. Выберите, оставить её запущенной или остановить.")
 		}
 		if !st.ServiceRunning {
 			return nil
@@ -373,7 +374,7 @@ func (d *desktopGateway) leaveLocal(ctx context.Context, in switchRequest, old *
 		}
 		return nil
 	default:
-		return errors.New("本机处理方式无效")
+		return usererror.Russian("Недопустимое действие с локальной средой.")
 	}
 }
 
@@ -385,7 +386,7 @@ func (d *desktopGateway) commit(ctx context.Context, in switchRequest) error {
 		return err
 	}
 	if _, err = t.acquire(); err != nil {
-		return errors.New("候选工作台尚未连接，当前工作台已保留")
+		return usererror.Russian("Выбранное рабочее пространство ещё не подключилось. Текущее рабочее пространство сохранено.")
 	}
 	old := d.active
 	if old != nil && old.mode == "local" {
@@ -398,7 +399,7 @@ func (d *desktopGateway) commit(ctx context.Context, in switchRequest) error {
 		}
 	}
 	if _, err = t.acquire(); err != nil {
-		return errors.New("候选工作台连接已中断，请重新连接")
+		return usererror.Russian("Подключение к выбранному рабочему пространству прервано. Подключитесь снова.")
 	}
 	d.mu.Lock()
 	d.generation, d.active, d.pending = t.id, t, nil
@@ -502,7 +503,7 @@ func (d *desktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 		}
 		st, err := d.local.Status(r.Context())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			writeAppError(w, err, http.StatusServiceUnavailable)
 			return true
 		}
 		jsonReply(w, st)
@@ -511,7 +512,7 @@ func (d *desktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 	switch path {
 	case "candidate", "commit", "cancel", "disconnect", "local-stop":
 	case "local", "connect":
-		http.Error(w, "请通过候选连接选择工作环境", http.StatusConflict)
+		russianHTTPError(w, "Выберите рабочую среду из списка доступных подключений.", http.StatusConflict)
 		return true
 	default:
 		return false
@@ -549,7 +550,7 @@ func (d *desktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 		if errors.Is(err, errDesktopLocalLocked) {
 			code = http.StatusLocked
 		}
-		http.Error(w, err.Error(), code)
+		writeAppError(w, err, code)
 		return true
 	}
 	jsonReply(w, d.context())

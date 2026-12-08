@@ -3,7 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"slices"
 	"time"
 )
@@ -13,7 +13,7 @@ import (
 func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string) (claudeSelection, error) {
 	var empty claudeSelection
 	if !validClaudeGuestID(guest) {
-		return empty, errors.New("账号登录目录无效")
+		return empty, usererror.Russian("Недопустимый каталог входа в аккаунт.")
 	}
 	epoch, ok := s.account.access()
 	if !ok {
@@ -27,7 +27,7 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 		return empty, err
 	}
 	if reading.subject() == "" {
-		return empty, errors.New("Claude 尚未确认订阅身份")
+		return empty, usererror.Russian("Claude ещё не подтвердил данные подписки.")
 	}
 	m := &s.claudeAccounts
 	m.mu.Lock()
@@ -73,11 +73,11 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 	now := time.Now()
 	subject := reading.subject()
 	if subject == "" {
-		return empty, errors.New("尚未确认 Claude 账号身份")
+		return empty, usererror.Russian("Аккаунт Claude ещё не подтверждён.")
 	}
 	dest := list.bySubject(subject)
 	if dest != nil && dest.BrowserProfile && dest.CodeUnlinked && guest != dest.guestID() {
-		return empty, errors.New("请在此账号浏览器中授权 Code，以保留独立登录资料")
+		return empty, usererror.Russian("Авторизуйте Code в браузере этого аккаунта, чтобы сохранить отдельные данные входа.")
 	}
 	if guest == "default" {
 		if err := s.archiveDefaultIfAvailable(ctx, list, reading, now, true); err != nil {
@@ -112,7 +112,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 				target := randomToken()[:24]
 				snap, err := s.archiveGuestLogin(ctx, guest, target, subject)
 				if err != nil || snap.subject() != subject {
-					return empty, errors.New("已识别账号变更，无法验证独立登录资料，请在账号管理中重新授权")
+					return empty, usererror.Russian("Обнаружена смена аккаунта. Отдельные данные входа не удалось проверить. Авторизуйтесь снова в настройках аккаунтов.")
 				}
 				guest = target
 			}
@@ -132,7 +132,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		if dest.guestID() != guest && dest.Status != "ready" {
 			recovered, err := s.recoverClaudeLogin(ctx, dest.ID, dest.guestID(), guest, subject)
 			if err != nil || recovered.subject() != subject {
-				return empty, errors.New("请从原账号卡片重新授权 Code，以保留会话目录")
+				return empty, usererror.Russian("Авторизуйте Code снова из карточки исходного аккаунта, чтобы сохранить каталог сессий.")
 			}
 		}
 		if err := list.observe(dest.ID, reading, now); err != nil {

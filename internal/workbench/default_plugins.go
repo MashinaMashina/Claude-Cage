@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -248,13 +248,13 @@ func (d *defaultPlugins) markDismissed(name string, dismissed bool) {
 func (d *defaultPlugins) restore(name string, replace bool) error {
 	bundled, ok := hostbridge.DefaultPluginByName(name)
 	if !ok {
-		return errors.New("没有找到这个默认插件")
+		return usererror.Russian("Предустановленный плагин не найден.")
 	}
 	if !bundled.Manifest.Supported() {
-		return errors.New("这个插件不支持此系统")
+		return usererror.Russian("Плагин не поддерживает эту систему.")
 	}
 	if bundled.Manifest.Unavailable(version.Version, true) != "" {
-		return errors.New("需要更新 Cage 才能安装这个插件")
+		return usererror.Russian("Для установки плагина обновите Cage.")
 	}
 
 	dir := d.dir
@@ -262,7 +262,7 @@ func (d *defaultPlugins) restore(name string, replace bool) error {
 	aside := ""
 	if _, err := os.Lstat(target); err == nil {
 		if !replace {
-			return errors.New("这个插件已经安装")
+			return usererror.Russian("Этот плагин уже установлен.")
 		}
 		d.stopTools()
 		if aside, err = d.setAside(name); err != nil {

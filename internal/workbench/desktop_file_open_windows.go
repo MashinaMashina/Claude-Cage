@@ -4,10 +4,10 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"unsafe"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"golang.org/x/sys/windows"
 )
 
@@ -24,7 +24,7 @@ func launchHostFile(ctx context.Context, path string, _ bool) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		return errors.New("本机文件管理器响应超时，请稍后重试")
+		return usererror.Russian("Локальный файловый менеджер не ответил вовремя. Повторите попытку позже.")
 	}
 }
 
@@ -40,7 +40,7 @@ func shellOpenItem(path string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != windows.Errno(windows.S_FALSE) {
-		return errors.New("无法打开本机文件或文件管理器，请检查默认应用和文件权限")
+		return usererror.Russian("Не удалось открыть локальный файл или файловый менеджер. Проверьте приложение по умолчанию и права доступа.")
 	}
 	defer windows.CoUninitialize()
 	const swShowNormal = 1
@@ -54,7 +54,7 @@ func shellOpenItem(path string) error {
 		swShowNormal,
 	)
 	if ret <= 32 {
-		return errors.New("无法打开本机文件或文件管理器，请检查默认应用和文件权限")
+		return usererror.Russian("Не удалось открыть локальный файл или файловый менеджер. Проверьте приложение по умолчанию и права доступа.")
 	}
 	return nil
 }

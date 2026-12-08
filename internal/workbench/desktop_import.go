@@ -1,13 +1,13 @@
 package workbench
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 func importDesktopConnections(full, entry string) error {
@@ -33,7 +33,7 @@ func importDesktopConnections(full, entry string) error {
 			return err
 		}
 		if !info.IsDir() {
-			return errors.New("旧入口下载记录目录无效")
+			return usererror.Russian("Недопустимый каталог записей загрузок прежнего подключения.")
 		}
 		instances, err := os.ReadDir(root)
 		if err != nil {

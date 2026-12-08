@@ -13,6 +13,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type guestThemeState struct {
@@ -30,10 +31,10 @@ func loadSavedAppearance(profile string) (Appearance, bool, error) {
 		return a, false, nil
 	}
 	if err != nil {
-		return a, false, errors.New("无法读取已保存的外观设置")
+		return a, false, usererror.Russian("Не удалось прочитать сохранённые настройки внешнего вида.")
 	}
 	if err = json.Unmarshal(b, &a); err != nil {
-		return a, false, errors.New("无法读取已保存的外观设置")
+		return a, false, usererror.Russian("Не удалось прочитать сохранённые настройки внешнего вида.")
 	}
 	if err = a.validate(); err != nil {
 		return a, false, err
@@ -90,7 +91,7 @@ func (s *Server) isReady() (bool, string) {
 
 func (s *Server) applyGuestTheme(ctx context.Context, variant string) error {
 	if !validGuestVariant(variant) {
-		return errors.New("主题模式无效，仅支持 light 或 dark")
+		return usererror.Russian("Недопустимый режим темы. Доступны только light и dark.")
 	}
 	s.guestThemeMu.Lock()
 	defer s.guestThemeMu.Unlock()
@@ -185,11 +186,11 @@ func (s *Server) syncGuestAppearance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validGuestVariant(input.Variant) {
-		requestError(w, errors.New("主题模式无效，仅支持 light 或 dark"))
+		russianRequestError(w, "Недопустимый режим темы. Доступны только light и dark.")
 		return
 	}
 	if err := saveGuestThemeState(s.profile, input.Variant); err != nil {
-		requestError(w, errors.New("主题同步状态未能保存，请重试"))
+		russianRequestError(w, "Не удалось сохранить состояние синхронизации темы. Повторите попытку.")
 		return
 	}
 	a, _, err := loadSavedAppearance(s.profile)

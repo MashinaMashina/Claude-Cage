@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed desktop-inspection.py
@@ -30,34 +31,34 @@ func (list claudeAccountList) validateDesktopBindings() error {
 	used := map[string]bool{}
 	if list.PendingDesktop != "" {
 		if !validClaudeID(list.PendingDesktop) {
-			return errors.New("待登录 Desktop 记录无效")
+			return usererror.Russian("Недопустимая запись Desktop, ожидающего входа.")
 		}
 		used[list.PendingDesktop] = true
 	}
 	for _, a := range list.Accounts {
 		if id := a.DesktopInstanceID; id != "" {
 			if used[id] || !validDesktopInstance(id) {
-				return errors.New("多个账号引用了同一个 Desktop 或实例标识无效")
+				return usererror.Russian("Несколько аккаунтов используют один Desktop или указан недопустимый идентификатор экземпляра.")
 			}
 			used[id] = true
 		}
 	}
 	for id, target := range list.DesktopRedirects {
 		if !validDesktopInstance(id) || !validDesktopInstance(target) || id == target || used[id] {
-			return errors.New("Desktop 实例归属记录无效")
+			return usererror.Russian("Недопустимая запись о владельце экземпляра Desktop.")
 		}
 	}
 	for id, label := range list.DesktopLabels {
 		if !validDesktopInstance(id) || strings.TrimSpace(label) != label || !validDesktopLabel(label) {
-			return errors.New("Desktop 名称记录无效")
+			return usererror.Russian("Недопустимая запись об имени Desktop.")
 		}
 	}
 	if d := list.RestoredDefault; d != nil && (!list.hasDefaultDesktop() || used["default"] || (d.AccountID != "" && list.find(d.AccountID) == nil)) {
-		return errors.New("已恢复的默认 Desktop 记录无效")
+		return usererror.Russian("Недопустимая запись о восстановленном Desktop по умолчанию.")
 	}
 	if list.DefaultDesktopRemoved {
 		if used["default"] || list.DesktopLabels["default"] != "" || list.DesktopRedirects["default"] != "" {
-			return errors.New("已删除的默认 Desktop 记录无效")
+			return usererror.Russian("Недопустимая запись об удалённом Desktop по умолчанию.")
 		}
 	}
 	return nil
@@ -130,7 +131,7 @@ func (list *claudeAccountList) desktopEntry(id string) desktopEntry {
 func (list *claudeAccountList) renameDesktop(id, raw string) (desktopEntry, error) {
 	label := strings.TrimSpace(raw)
 	if !validDesktopLabel(label) {
-		return desktopEntry{}, errors.New("Desktop 名称需要 1 至 100 个字符，不能含控制字符")
+		return desktopEntry{}, usererror.Russian("Имя Desktop должно содержать от 1 до 100 символов без управляющих символов.")
 	}
 	if !validDesktopInstance(id) || list.DesktopRedirects[id] != "" || !list.hasDesktop(id) {
 		return desktopEntry{}, os.ErrNotExist
@@ -190,7 +191,7 @@ func (list *claudeAccountList) createDesktop(account string) (desktopEntry, erro
 	}
 	a := list.find(account)
 	if a == nil {
-		return desktopEntry{}, errors.New("未找到所属账号")
+		return desktopEntry{}, usererror.Russian("Аккаунт-владелец не найден.")
 	}
 	if a.DesktopInstanceID == "" {
 		id := a.ID
@@ -206,7 +207,7 @@ func (list *claudeAccountList) createDesktop(account string) (desktopEntry, erro
 // phones continue to attach to the default display, never to an account pane.
 func (s *Server) restoreDefaultDesktop(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请从本机工作台恢复默认 Desktop", http.StatusForbidden)
+		russianHTTPError(w, "Восстановите Desktop по умолчанию в локальном Cage.", http.StatusForbidden)
 		return
 	}
 	var input struct {
@@ -216,11 +217,11 @@ func (s *Server) restoreDefaultDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !input.Confirm {
-		http.Error(w, "请确认恢复默认 Desktop", http.StatusBadRequest)
+		russianHTTPError(w, "Подтвердите восстановление Desktop по умолчанию.", http.StatusBadRequest)
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持独立 Desktop", http.StatusNotImplemented)
+		russianHTTPError(w, "Эта среда пока не поддерживает отдельный экземпляр Desktop.", http.StatusNotImplemented)
 		return
 	}
 	if !s.vmRunning() {
@@ -242,7 +243,7 @@ func (s *Server) restoreDefaultDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	if !list.hasDefaultDesktop() {
 		if err := s.changeAccountDesktop(s.operationContext(), "default", claudeAccount{}, "restore-default"); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			writeAppError(w, err, http.StatusBadGateway)
 			return
 		}
 		list.DefaultDesktopRemoved = false
@@ -265,7 +266,7 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持独立 Desktop", 501)
+		russianHTTPError(w, "Эта среда пока не поддерживает отдельный экземпляр Desktop.", 501)
 		return
 	}
 	s.op.Lock()
@@ -302,11 +303,11 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if input.Label == nil {
-		http.Error(w, "请填写 Desktop 名称", http.StatusBadRequest)
+		russianHTTPError(w, "Укажите имя экземпляра Desktop.", http.StatusBadRequest)
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持独立 Desktop", http.StatusNotImplemented)
+		russianHTTPError(w, "Эта среда пока не поддерживает отдельный экземпляр Desktop.", http.StatusNotImplemented)
 		return
 	}
 	if !s.op.TryLock() {
@@ -328,7 +329,7 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAppError(w, err, http.StatusBadRequest)
 		return
 	}
 	if err := s.saveClaudeAccounts(list); err != nil {
@@ -345,7 +346,7 @@ func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持独立 Desktop", http.StatusNotImplemented)
+		russianHTTPError(w, "Эта среда пока не поддерживает отдельный экземпляр Desktop.", http.StatusNotImplemented)
 		return
 	}
 	if !s.vmRunning() {
@@ -379,7 +380,7 @@ func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.changeAccountDesktop(s.operationContext(), id, claudeAccount{}, "delete"); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		writeAppError(w, err, http.StatusBadGateway)
 		return
 	}
 	m.mu.Lock()
@@ -518,7 +519,7 @@ func (s *Server) inspectDesktops(ctx context.Context) (map[string]desktopObserva
 	data, err := s.guest(ctx, "exec /usr/bin/python3 -I -c "+shellescape.Quote(desktopInspection))
 	var observations map[string]desktopObservation
 	if err != nil || json.Unmarshal(data, &observations) != nil {
-		return nil, errors.New("无法读取 Desktop 运行状态")
+		return nil, usererror.Russian("Не удалось прочитать состояние Desktop.")
 	}
 	return observations, nil
 }
@@ -627,7 +628,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 			err = s.reconcileDesktops(ctx, observed)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), 502)
+			writeAppError(w, err, 502)
 			return
 		}
 	}
@@ -683,7 +684,7 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 		return "", errors.New("默认 Desktop 已删除，请从实例列表打开其他 Desktop")
 	}
 	if list.DesktopRedirects["default"] != "" {
-		return "", errors.New("此 Desktop 已归入已有实例，请从实例列表打开")
+		return "", usererror.Russian("Этот Desktop уже связан с существующим экземпляром. Откройте его из списка экземпляров.")
 	}
 	const directory = "/run/systemd/system/desktop-session.service.d"
 	const override = directory + "/40-account.conf"
@@ -709,7 +710,7 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 		ns := "desktop-" + account.DesktopInstanceID
 		config += "NetworkNamespacePath=/run/netns/" + ns + "\nBindReadOnlyPaths=/etc/netns/" + ns + "/resolv.conf:/etc/resolv.conf\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket\n"
 	} else if account.DesktopDedicatedNetwork && list.RestoredDefault != nil {
-		return "", errors.New("此账号的专属网络尚未就绪")
+		return "", usererror.Russian("Выделенная сеть аккаунта ещё не готова.")
 	}
 	subject := claudeIdentityHash(account.Email, account.Organization)
 	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(account.ID+" "+mode+" "+account.guestID()+" "+subject) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil

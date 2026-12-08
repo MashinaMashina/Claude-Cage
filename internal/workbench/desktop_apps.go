@@ -87,7 +87,7 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 			return "", fmt.Errorf("读取插件的版本解析程序：%w", err)
 		}
 		if len(program) > desktopAppResolverLimit {
-			return "", errors.New("插件的版本解析程序过大")
+			return "", usererror.Russian("Средство определения версии плагина превышает допустимый размер.")
 		}
 		encoded, err := json.Marshal(source.Resolve[1:])
 		if err != nil {
@@ -393,7 +393,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 	}
 	target, ok := s.desktopAppTarget(r.PathValue("plugin"), r.PathValue("app"))
 	if !ok {
-		http.Error(w, "插件未启用，或这个版本的 Cage 还不能运行它的应用", http.StatusNotFound)
+		russianHTTPError(w, "Плагин отключён или эта версия Cage ещё не поддерживает его приложение.", http.StatusNotFound)
 		return
 	}
 	var size displaySize
@@ -409,7 +409,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境暂不支持插件桌面应用", http.StatusNotImplemented)
+		russianHTTPError(w, "Эта среда пока не поддерживает настольные приложения плагинов.", http.StatusNotImplemented)
 		return
 	}
 	if !s.vmRunning() {
@@ -424,7 +424,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		b, err := s.guestQuick(ctx, fmt.Sprintf(desktopAppSnapshot, target.id))
 		var state desktopAppState
 		if err != nil || json.Unmarshal(b, &state) != nil || state.ID != target.id {
-			http.Error(w, "读取应用状态失败，请确认环境仍在运行", http.StatusBadGateway)
+			russianHTTPError(w, "Не удалось прочитать состояние приложения. Убедитесь, что среда ещё работает.", http.StatusBadGateway)
 			return
 		}
 		if state.Running {
@@ -445,7 +445,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		b, err := s.guest(ctx, "systemctl is-active --quiet desktop-"+target.id+".service && cat "+run+`/password && { if test -S "$HOME/.local/share/desktop-apps/`+target.id+`/input/.cache/cage-input/input.sock"; then printf 1; else printf 0; fi; } && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
-			http.Error(w, "应用尚未打开", 409)
+			russianHTTPError(w, "Приложение ещё не открыто.", 409)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -465,7 +465,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		// entering those of its main process changes nothing.
 		output, err := s.guestQuick(ctx, accountDesktopResizeScript(target.id, size.Width, size.Height, scale))
 		if err != nil {
-			http.Error(w, "应用画面尺寸未能调整", 502)
+			russianHTTPError(w, "Не удалось изменить размер окна приложения.", 502)
 			return
 		}
 		displayResizeReply(w, size, scale, output)
@@ -475,7 +475,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 			return s.runDesktopAppSession(ctx, target, action)
 		})
 		if err != nil {
-			http.Error(w, err.Error(), code)
+			writeAppError(w, err, code)
 			return
 		}
 		jsonReply(w, reply)
@@ -496,7 +496,7 @@ func (s *Server) changeDesktopApp(t desktopAppTarget, action string) error {
 		tls12Compat := s.preferences.InstallTLS12Compat
 		s.mu.Unlock()
 		if !allowed {
-			return errors.New("工作台正在退出，请稍后重试安装")
+			return usererror.Russian("Рабочее пространство закрывается. Повторите установку позже.")
 		}
 		stopMonitor := s.keepNetworkAliveDuringInstall(s.operationContext())
 		defer stopMonitor()
@@ -589,10 +589,10 @@ func (s *Server) runDesktopApp(ctx context.Context, t desktopAppTarget, action s
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if bytes.Contains(output.Bytes(), []byte("应用尚未安装")) {
+		if bytes.Contains(output.Bytes(), []byte("Приложение ещё не установлено")) || bytes.Contains(output.Bytes(), []byte("应用尚未安装")) {
 			return errors.New("请先安装 " + t.app.Title)
 		}
-		if bytes.Contains(output.Bytes(), []byte("应用程序缺失")) {
+		if bytes.Contains(output.Bytes(), []byte("Исполняемый файл приложения отсутствует")) || bytes.Contains(output.Bytes(), []byte("应用程序缺失")) {
 			return errors.New(t.app.Title + " 的程序缺失，请点击“更新 / 修复安装”")
 		}
 		return executionFailure("操作 "+t.app.Title, errors.Join(ctx.Err(), err), output.String())

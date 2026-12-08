@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"path"
@@ -14,6 +13,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type remotePluginSessionServices struct {
@@ -113,7 +113,7 @@ func (g *remoteGateway) drainClosedRemotePluginServices() {
 func (s *Server) activeRemotePluginSession(connectionID string) (*remotehost.Session, string, error) {
 	g := s.remote
 	if g == nil {
-		return nil, "", errors.New("远程连接服务不可用")
+		return nil, "", usererror.Russian("Служба удалённых подключений недоступна.")
 	}
 	session, err := g.clientShareSession(connectionID)
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *Server) activeRemotePluginSession(connectionID string) (*remotehost.Ses
 func (s *Server) clientPluginsRequest(w http.ResponseWriter, r *http.Request, path string) {
 	session, hostName, err := s.activeRemotePluginSession(requestConnection(r))
 	if err != nil {
-		http.Error(w, "工作环境已切换，请重新选择远程主机", http.StatusConflict)
+		russianHTTPError(w, "Рабочая среда изменилась. Выберите удалённый компьютер снова.", http.StatusConflict)
 		return
 	}
 	svc := s.remote.ensureRemotePluginServices(session, hostName, s.hostViewProfile())
@@ -137,7 +137,7 @@ func (s *Server) clientPluginsRequest(w http.ResponseWriter, r *http.Request, pa
 		jsonReply(w, svc.syncer.snapshot())
 	case path == "plugins/sync" && r.Method == http.MethodPost:
 		if !s.hasTrustedView(r) {
-			http.Error(w, "请在本机 Cage 窗口同步插件", http.StatusForbidden)
+			russianHTTPError(w, "Синхронизируйте плагины в локальном окне Cage.", http.StatusForbidden)
 			return
 		}
 		svc.syncer.requestSync()
@@ -146,7 +146,7 @@ func (s *Server) clientPluginsRequest(w http.ResponseWriter, r *http.Request, pa
 		jsonReply(w, svc.bridge.snapshot())
 	case path == "plugins/bridge" && r.Method == http.MethodPost:
 		if !s.hasTrustedView(r) {
-			http.Error(w, "请在本机 Cage 窗口共享本机插件", http.StatusForbidden)
+			russianHTTPError(w, "Откройте общий доступ к локальным плагинам в локальном окне Cage.", http.StatusForbidden)
 			return
 		}
 		var in struct {
@@ -231,7 +231,7 @@ func (s *Server) routeRemotePluginView(w http.ResponseWriter, r *http.Request) b
 	}
 	res, err := session.Transport.RoundTrip(upstreamReq)
 	if err != nil {
-		http.Error(w, "无法读取远程插件页面", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось прочитать страницу удалённого плагина.", http.StatusBadGateway)
 		return true
 	}
 	defer res.Body.Close()
@@ -243,7 +243,7 @@ func (s *Server) routeRemotePluginView(w http.ResponseWriter, r *http.Request) b
 	if r.Method == http.MethodGet {
 		data, err = io.ReadAll(io.LimitReader(res.Body, hostViewFileLimit+1))
 		if err != nil || len(data) > hostViewFileLimit {
-			http.Error(w, "远程插件页面资源无效或过大", http.StatusBadGateway)
+			russianHTTPError(w, "Ресурс страницы удалённого плагина недействителен или слишком велик.", http.StatusBadGateway)
 			return true
 		}
 	}

@@ -111,12 +111,12 @@ props=("--property=EnvironmentFile=-/etc/workbench/environment")
 if [[ $scope == dedicated || $scope == node-* ]]; then
   namespace=$unit
   if [[ $scope == node-* ]]; then route=${scope#node-}; [[ $route =~ ^[0-9a-f]{24}$ ]]; namespace="net-$route"; fi
-  test -e "/run/netns/$namespace" || { echo '专属网络尚未就绪'; exit 1; }
+  test -e "/run/netns/$namespace" || { echo 'Выделенная сеть ещё не готова'; exit 1; }
   props+=("--property=NetworkNamespacePath=/run/netns/$namespace")
-  [[ -s /etc/netns/$namespace/resolv.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
+  [[ -s /etc/netns/$namespace/resolv.conf ]] || { echo 'Выделенная сеть ещё не готова'; exit 1; }
   bindings="/etc/netns/$namespace/resolv.conf:/etc/resolv.conf"
   if [[ $scope == node-* ]]; then
-    [[ -s /etc/netns/$namespace/nsswitch.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
+    [[ -s /etc/netns/$namespace/nsswitch.conf ]] || { echo 'Выделенная сеть ещё не готова'; exit 1; }
     bindings+=" /etc/netns/$namespace/nsswitch.conf:/etc/nsswitch.conf"
   fi
   props+=("--property=BindReadOnlyPaths=$bindings"

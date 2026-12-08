@@ -13,6 +13,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed linux-account-desktop.sh
@@ -57,7 +58,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持独立 Desktop", http.StatusNotImplemented)
+		russianHTTPError(w, "Эта среда пока не поддерживает отдельный экземпляр Desktop.", http.StatusNotImplemented)
 		return
 	}
 	if !s.vmRunning() {
@@ -97,7 +98,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		b, err := s.guest(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && { if test -S "$HOME/.local/share/desktop-profiles/`+id+`/home/.cache/cage-input/input.sock"; then printf 1; else printf 0; fi; } && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
-			http.Error(w, "此 Desktop 尚未启动", 409)
+			russianHTTPError(w, "Этот экземпляр Desktop ещё не запущен.", 409)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -108,7 +109,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		output, err := s.guestQuick(ctx, accountDesktopResizeScript(id, size.Width, size.Height, scale))
 		if err != nil {
-			http.Error(w, "Desktop 画面尺寸未能调整", 502)
+			russianHTTPError(w, "Не удалось изменить размер окна Desktop.", 502)
 			return
 		}
 		displayResizeReply(w, size, scale, output)
@@ -141,7 +142,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if selected == nil && current.PendingDesktop != id {
-			return errors.New("Desktop 归属已变化，请刷新列表")
+			return usererror.Russian("Владелец Desktop изменился. Обновите список.")
 		}
 		ctx := s.operationContext()
 		if browser {
@@ -260,13 +261,13 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if action == "delete" {
-			return errors.New("无法清理客机内的 Desktop 实例数据，暂未删除记录，请重试")
+			return usererror.Russian("Не удалось удалить данные экземпляра Desktop в гостевой системе. Запись сохранена. Повторите попытку.")
 		}
 		msg := "Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务"
 		if action == "browser" {
 			msg = "账号浏览器未能打开，请检查 Chromium 和账号出口。"
 		}
-		if bytes.Contains(output, []byte("专属网络尚未就绪")) {
+		if bytes.Contains(output, []byte("Выделенная сеть ещё не готова")) || bytes.Contains(output, []byte("专属网络尚未就绪")) {
 			msg = "此账号的专属网络尚未就绪"
 		}
 		return errors.New(msg)

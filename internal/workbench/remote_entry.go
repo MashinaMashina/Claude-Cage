@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"runtime"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -30,7 +30,7 @@ func ensureRemoteInstance(profile string) (string, error) {
 		data, err := os.ReadFile(path)
 		var instance remoteInstance
 		if err != nil || json.Unmarshal(data, &instance) != nil || !remoteInstanceID.MatchString(instance.ID) {
-			return "", errors.New("远程实例身份记录无效，请保留数据并检查配置")
+			return "", usererror.Russian("Недопустимая запись об идентификаторе удалённого экземпляра. Сохраните данные и проверьте конфигурацию.")
 		}
 		return instance.ID, nil
 	} else if !os.IsNotExist(err) {
@@ -83,7 +83,7 @@ func ServerEntry(configPath string) (RemoteEntry, error) {
 	var result RemoteEntry
 	c, err := connectController(filepath.Dir(configPath))
 	if err != nil {
-		return result, errors.New("云端 Cage 服务尚未运行或无法认证，请检查服务状态")
+		return result, usererror.Russian("Облачная служба Cage не запущена или её подлинность не подтверждена. Проверьте состояние службы.")
 	}
 	defer c.close()
 	entry, err := url.Parse(c.launch.URL)
@@ -92,22 +92,22 @@ func ServerEntry(configPath string) (RemoteEntry, error) {
 	}
 	status, err := c.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
 	if err != nil || status != http.StatusOK {
-		return result, errors.New("无法建立云端入口会话")
+		return result, usererror.Russian("Не удалось создать сессию входа в облачную среду.")
 	}
 	status, err = c.call("GET", "/api/remote/manifest", nil, &result)
 	if err != nil || status != http.StatusOK || !remoteInstanceID.MatchString(result.InstanceID) {
-		return RemoteEntry{}, errors.New("云端服务不支持当前远程连接协议")
+		return RemoteEntry{}, usererror.Russian("Облачная служба не поддерживает этот протокол удалённого подключения.")
 	}
 	// The manifest lookup consumed the first ticket; issue another for the
 	// connecting client's private transport with remote-desktop scope.
 	var launch launchResponse
 	status, err = c.call("POST", "/api/launch", map[string]any{"token": c.record.Token, "remote_desktop": true}, &launch)
 	if err != nil || status != http.StatusOK {
-		return RemoteEntry{}, errors.New("无法取得云端一次性入口")
+		return RemoteEntry{}, usererror.Russian("Не удалось получить одноразовый адрес входа в облачную среду.")
 	}
 	u, err := url.Parse(launch.URL)
 	if err != nil || u.Scheme+"://"+u.Host != c.origin || u.Fragment == "" {
-		return RemoteEntry{}, errors.New("云端入口无效")
+		return RemoteEntry{}, usererror.Russian("Недопустимый адрес входа в облачную среду.")
 	}
 	result.Ticket = u.Fragment
 	return result, nil

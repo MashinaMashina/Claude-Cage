@@ -26,6 +26,20 @@ type failure struct {
 	cause   error
 }
 
+type russianError struct{ message string }
+
+func (e *russianError) Error() string { return e.message }
+
+func Russian(message string) error { return &russianError{message: message} }
+
+func RussianMessage(err error) (string, bool) {
+	var message *russianError
+	if errors.As(err, &message) {
+		return message.message, true
+	}
+	return "", false
+}
+
 func (e *failure) Error() string { return e.message }
 func (e *failure) Unwrap() error { return e.cause }
 
@@ -69,6 +83,9 @@ func Wrap(action string, cause error, next string) error {
 func Display(action string, cause error, next string) error {
 	if cause == nil {
 		return nil
+	}
+	if _, ok := RussianMessage(cause); ok {
+		return cause
 	}
 	switch cause.(type) {
 	case *fs.PathError, *os.SyscallError, syscall.Errno, *exec.ExitError, net.Error:

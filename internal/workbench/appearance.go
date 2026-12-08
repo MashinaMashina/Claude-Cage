@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -54,13 +55,13 @@ func defaultAppearance() Appearance {
 
 func (a Appearance) validate() error {
 	if a.Mode != "system" && a.Mode != "light" && a.Mode != "dark" {
-		return errors.New("请选择跟随系统、浅色或深色外观")
+		return usererror.Russian("Выберите системную, светлую или тёмную тему.")
 	}
 	if a.UIFontSize < 12 || a.UIFontSize > 24 || a.CodeFontSize < 10 || a.CodeFontSize > 24 {
-		return errors.New("界面字号范围为 12–24，代码字号范围为 10–24")
+		return usererror.Russian("Размер шрифта интерфейса должен быть от 12 до 24, размер шрифта кода — от 10 до 24.")
 	}
 	if a.ReducedMotion != "system" && a.ReducedMotion != "on" && a.ReducedMotion != "off" {
-		return errors.New("减少动态效果选项无效")
+		return usererror.Russian("Недопустимая настройка уменьшения движения.")
 	}
 	if err := validateAppearanceTheme(a.Light); err != nil {
 		return err
@@ -74,7 +75,7 @@ func (a Appearance) validate() error {
 	ids := make(map[string]bool)
 	for _, saved := range a.CustomThemes {
 		if !regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`).MatchString(saved.ID) || ids[saved.ID] {
-			return errors.New("自定义主题标识无效或重复")
+			return usererror.Russian("Идентификатор пользовательской темы недействителен или уже используется.")
 		}
 		ids[saved.ID] = true
 		if strings.TrimSpace(saved.Name) == "" || utf8.RuneCountInString(saved.Name) > 80 {
@@ -99,10 +100,10 @@ func validateAppearanceTheme(theme AppearanceTheme) error {
 		return errors.New("颜色须为六位十六进制值，例如 #fdf6e3")
 	}
 	if theme.Contrast < 0 || theme.Contrast > 100 {
-		return errors.New("对比度范围为 0–100")
+		return usererror.Russian("Контрастность должна быть от 0 до 100.")
 	}
 	if utf8.RuneCountInString(theme.Preset) > 80 {
-		return errors.New("主题名称过长")
+		return usererror.Russian("Название темы слишком длинное.")
 	}
 	for _, font := range []string{theme.Fonts.UI, theme.Fonts.Code} {
 		if utf8.RuneCountInString(font) > 200 || strings.ContainsAny(font, ";{}<>\r\n") {
@@ -149,7 +150,7 @@ func (s *Server) saveAppearance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := writePrivate(filepath.Join(s.profile, "appearance.json"), a); err != nil {
-		requestError(w, errors.New("外观设置未能保存，请重试"))
+		russianRequestError(w, "Не удалось сохранить настройки внешнего вида. Повторите попытку.")
 		return
 	}
 	s.onAppearanceSaved(a)
@@ -174,10 +175,10 @@ func readCodexAppearance(configPath string) (Appearance, error) {
 	}
 	b, err := os.ReadFile(configPath)
 	if err != nil {
-		return a, errors.New("未找到本机 Codex 配置")
+		return a, usererror.Russian("Локальная конфигурация Codex не найдена.")
 	}
 	if err = toml.Unmarshal(b, &config); err != nil {
-		return a, errors.New("无法解析本机 Codex 配置")
+		return a, usererror.Russian("Не удалось прочитать формат локальной конфигурации Codex.")
 	}
 	d := config.Desktop
 	if d.Mode != "" {
@@ -220,7 +221,7 @@ func readCodexAppearance(configPath string) (Appearance, error) {
 func (s *Server) codexAppearance(w http.ResponseWriter, r *http.Request) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		requestError(w, errors.New("无法定位本机用户目录"))
+		russianRequestError(w, "Не удалось определить домашний каталог на этом компьютере.")
 		return
 	}
 	a, err := readCodexAppearance(filepath.Join(home, ".codex", "config.toml"))

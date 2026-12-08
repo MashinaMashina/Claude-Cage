@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"io"
 	"net/http"
@@ -82,7 +83,7 @@ func openController(profile string) (*controllerClient, error) {
 	}
 	var record controlFile
 	if json.Unmarshal(b, &record) != nil || record.Port < 1024 || record.Port > 65535 || len(record.Token) != 64 || record.PID < 1 {
-		return nil, errors.New("后台记录无效，请保留现有环境并检查私有配置。")
+		return nil, usererror.Russian("Недопустимая запись бэкенда. Сохраните текущую среду и проверьте локальную конфигурацию.")
 	}
 	jar, _ := cookiejar.New(nil)
 	c := &controllerClient{profile: profile, record: record, origin: fmt.Sprintf("http://localhost:%d", record.Port), client: &http.Client{Timeout: controllerRequestTimeout, Jar: jar, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}}
@@ -131,16 +132,16 @@ func connectController(profile string) (*controllerClient, error) {
 				}
 			}
 		}
-		return nil, errors.New("无法认证已有后台，未尝试终止或替换它。")
+		return nil, usererror.Russian("Не удалось проверить подлинность существующего бэкенда. Его остановка или замена не предпринималась.")
 	}
 	u, err := url.Parse(c.launch.URL)
 	if err != nil || u.Scheme != "http" || u.Host != fmt.Sprintf("localhost:%d", record.Port) || u.User != nil || u.Fragment == "" {
 		c.close()
-		return nil, errors.New("后台返回了无效入口，未连接旧工作台。")
+		return nil, usererror.Russian("Бэкенд вернул недопустимый адрес входа. Прежнее рабочее пространство не подключено.")
 	}
 	if c.launch.Controller.Protocol != 0 && c.launch.Controller.PID != record.PID {
 		c.close()
-		return nil, errors.New("后台身份已变化，请重试连接。")
+		return nil, usererror.Russian("Идентификатор бэкенда изменился. Повторите подключение.")
 	}
 	return c, nil
 }
@@ -173,7 +174,7 @@ func waitControllerReady(ctx context.Context, profile string) (*controllerClient
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errors.New("本机后台尚未退出或仍未响应，请稍后重试")
+			return nil, usererror.Russian("Локальный бэкенд ещё не завершил работу или не отвечает. Повторите попытку позже.")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -223,7 +224,7 @@ func (c *controllerClient) callReason(ctx context.Context, method, path string, 
 	}
 	if output != nil {
 		if err = json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(output); err != nil {
-			return res.StatusCode, "", errors.New("后台响应无效，未继续更新。")
+			return res.StatusCode, "", usererror.Russian("Недопустимый ответ бэкенда. Обновление не продолжено.")
 		}
 	}
 	return res.StatusCode, "", nil
@@ -267,7 +268,7 @@ func desktopLaunch(profile string, gateway bool, options DesktopOptions, start f
 	if err == nil {
 		defer current.close()
 		if current.launch.DesktopGateway != gateway {
-			return DesktopResult{}, errors.New("此目录已被另一种 Cage 服务使用，请核对配置路径")
+			return DesktopResult{}, usererror.Russian("Этот каталог уже используется другим типом службы Cage. Проверьте путь к конфигурации.")
 		}
 		if options.CompleteUpdate {
 			if current.launch.DesktopGateway {
@@ -319,7 +320,7 @@ func desktopLaunch(profile string, gateway bool, options DesktopOptions, start f
 		if readErr == nil {
 			c.close()
 			if c.launch.DesktopGateway != gateway {
-				return DesktopResult{}, errors.New("打开期间控制服务身份发生变化，请重新选择")
+				return DesktopResult{}, usererror.Russian("Идентификатор службы управления изменился во время открытия. Выберите подключение снова.")
 			}
 			if want.matches(c.launch.Controller) {
 				return DesktopResult{Status: "ready", URL: c.launch.URL, Controller: c.launch.Controller}, nil
@@ -328,7 +329,7 @@ func desktopLaunch(profile string, gateway bool, options DesktopOptions, start f
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return DesktopResult{}, errors.New("工作台未能启动，请查看私有配置中的 control.log 后重试。")
+	return DesktopResult{}, usererror.Russian("Не удалось запустить рабочее пространство. Проверьте control.log в каталоге конфигурации и повторите попытку.")
 }
 
 // PrepareUpdate is shared by the explicit migration button and the installer.
@@ -345,14 +346,14 @@ func PrepareUpdate(configPath string, stop bool) (DesktopResult, error) {
 		if lockErr == nil {
 			defer lock.Close()
 			if lockController(lock) != nil {
-				return DesktopResult{}, errors.New("后台暂时无法连接且尚未退出，请恢复连接后重试更新。")
+				return DesktopResult{}, usererror.Russian("Бэкенд временно недоступен и ещё не завершил работу. Восстановите подключение и повторите обновление.")
 			}
 			defer unlockController(lock)
 		} else if !os.IsNotExist(lockErr) {
 			return DesktopResult{}, lockErr
 		}
 		if controllerHasVM(filepath.Dir(configPath)) {
-			return DesktopResult{}, errors.New("后台无法连接，但仍有环境进程。请恢复工作台连接并保存停止后再更新。")
+			return DesktopResult{}, usererror.Russian("Бэкенд недоступен, но процессы среды ещё работают. Подключитесь к рабочему пространству, сохраните работу и остановите среду перед обновлением.")
 		}
 		return DesktopResult{Status: "prepared"}, nil
 	}
@@ -408,7 +409,7 @@ func (c *controllerClient) stopAndHandoff() error {
 			return err
 		}
 	} else if c.launch.Controller.Protocol != controlProtocol {
-		return errors.New("当前后台协议不受此版本支持，已保留运行环境。请使用匹配的 Cage 版本停止环境。")
+		return usererror.Russian("Эта версия Cage не поддерживает протокол текущего бэкенда. Работающая среда сохранена. Остановите её совместимой версией Cage.")
 	}
 	u, _ := url.Parse(c.launch.URL)
 	status, err := c.call("POST", "/api/session", map[string]string{"token": u.Fragment}, nil)
@@ -416,7 +417,7 @@ func (c *controllerClient) stopAndHandoff() error {
 		return err
 	}
 	if status != http.StatusOK {
-		return errors.New("无法建立停止会话，请重试。")
+		return usererror.Russian("Не удалось установить сессию для остановки среды. Повторите попытку.")
 	}
 	var clientContext ClientContext
 	contextStatus, contextErr := c.call("GET", "/api/client/context", nil, &clientContext)
@@ -427,12 +428,12 @@ func (c *controllerClient) stopAndHandoff() error {
 		}
 		status, err = c.call("POST", path, map[string]string{"connection_id": clientContext.ConnectionID}, nil)
 		if err != nil || status != http.StatusOK {
-			return errors.New("无法断开本地远程连接，未继续更新")
+			return usererror.Russian("Не удалось отключить локальную службу удалённых подключений. Обновление не продолжено.")
 		}
 		if clientContext.ClientOnly {
 			status, err = c.call("POST", "/api/handoff", map[string]string{"token": c.record.Token}, nil)
 			if err != nil || status != http.StatusOK {
-				return errors.New("本地连接服务尚未退出，请稍后重试")
+				return usererror.Russian("Локальная служба подключений ещё работает. Повторите попытку позже.")
 			}
 			return c.waitForExit()
 		}
@@ -451,7 +452,7 @@ func (c *controllerClient) stopAndHandoff() error {
 		return err
 	}
 	if status != http.StatusOK || requested.ID == "" {
-		return errors.New("后台未接受停止请求，已取消本次更新。")
+		return usererror.Russian("Бэкенд отклонил запрос на остановку. Обновление отменено.")
 	}
 	deadline := time.Now().Add(controllerUpdateStopTimeout)
 	for {
@@ -464,16 +465,16 @@ func (c *controllerClient) stopAndHandoff() error {
 			return err
 		}
 		if status != http.StatusOK || state.VMRunning == nil || state.Job.ID != requested.ID {
-			return errors.New("停止状态发生变化，未终止后台；请确认现有任务后重试。")
+			return usererror.Russian("Состояние остановки изменилось. Бэкенд не завершён. Проверьте текущие задачи и повторите попытку.")
 		}
 		if !state.Job.Running {
 			if state.Job.Error != "" || *state.VMRunning {
-				return errors.New("环境未能安全停止，未继续更新。请在原工作台查看停止结果。")
+				return usererror.Russian("Не удалось безопасно остановить среду. Обновление не продолжено. Проверьте результат остановки в исходном рабочем пространстве.")
 			}
 			break
 		}
 		if time.Now().After(deadline) {
-			return errors.New("停止环境超时，后台保持运行，请稍后重试更新。")
+			return usererror.Russian("Среда не остановилась вовремя. Бэкенд продолжает работать. Повторите обновление позже.")
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -485,17 +486,17 @@ func (c *controllerClient) stopAndHandoff() error {
 		return err
 	}
 	if status != http.StatusOK {
-		return errors.New("无法确认终端已停止，未继续更新。")
+		return usererror.Russian("Не удалось подтвердить остановку терминалов. Обновление не продолжено.")
 	}
 	for _, terminal := range terminals {
 		if !terminal.Closed {
-			return errors.New("仍有终端运行，未继续更新。")
+			return usererror.Russian("Терминалы ещё работают. Обновление не продолжено.")
 		}
 	}
 	if legacy {
 		verified, err := identifyLegacyController(c.profile, c.record)
 		if err != nil || verified != owner {
-			return errors.New("旧后台进程身份已变化，未发送退出信号；请重试更新。")
+			return usererror.Russian("Идентификатор прежнего процесса бэкенда изменился. Сигнал завершения не отправлен. Повторите обновление.")
 		}
 		var final struct {
 			VMRunning *bool `json:"vm_running"`
@@ -503,10 +504,10 @@ func (c *controllerClient) stopAndHandoff() error {
 		}
 		status, err = c.call("GET", "/api/status", nil, &final)
 		if err != nil || status != http.StatusOK || final.VMRunning == nil || *final.VMRunning || final.Job.ID != requested.ID || final.Job.Running || final.Job.Error != "" || controllerHasVM(c.profile) {
-			return errors.New("停止后又有环境工作，未终止旧后台；请保存停止后重试。")
+			return usererror.Russian("После остановки появились новые задачи среды. Прежний бэкенд не завершён. Сохраните работу, остановите среду и повторите попытку.")
 		}
 		if err = terminateLegacy(owner.PID); err != nil {
-			return errors.New("旧后台未能退出，未替换应用。")
+			return usererror.Russian("Прежний бэкенд не завершил работу. Приложение не заменено.")
 		}
 	} else {
 		status, err = c.call("POST", "/api/handoff", map[string]string{"token": c.record.Token}, nil)
@@ -514,7 +515,7 @@ func (c *controllerClient) stopAndHandoff() error {
 			return err
 		}
 		if status != http.StatusOK {
-			return errors.New("后台仍在执行工作，未继续更新。请保存并停止后重试。")
+			return usererror.Russian("Бэкенд выполняет задачи. Обновление не продолжено. Сохраните работу, остановите среду и повторите попытку.")
 		}
 	}
 	return c.waitForExit()
@@ -522,7 +523,7 @@ func (c *controllerClient) stopAndHandoff() error {
 func (c *controllerClient) waitForExit() error {
 	f, err := openControllerLock(c.profile, os.O_RDWR)
 	if err != nil {
-		return errors.New("无法确认后台已退出，未继续更新。")
+		return usererror.Russian("Не удалось подтвердить завершение работы бэкенда. Обновление не продолжено.")
 	}
 	defer f.Close()
 	for i := 0; i < controllerExitPolls; i++ {

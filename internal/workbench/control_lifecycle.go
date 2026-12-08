@@ -14,6 +14,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -126,7 +127,7 @@ func (s *Server) handoffWithVMOwnerLocked(w http.ResponseWriter, permittedOwner 
 		s.closing = false
 		s.mu.Unlock()
 		s.op.Unlock()
-		http.Error(w, "代理尚未停止，未继续后台更新。", http.StatusConflict)
+		russianHTTPError(w, "Прокси ещё работает. Обновление бэкенда приостановлено.", http.StatusConflict)
 		return
 	}
 	// A fixed length keeps the complete acknowledgement readable even if
@@ -231,7 +232,7 @@ func controllerVMOwners(profile string) ([]string, error) {
 			Started string `json:"started"`
 		}
 		if json.Unmarshal(b, &record) != nil || record.PID <= 0 {
-			return nil, errors.New("环境进程记录无效")
+			return nil, usererror.Russian("Недопустимая запись о процессе среды.")
 		}
 		if processExists(record.PID) && cage.ProcessStartMatches(record.PID, record.Started) {
 			owners = append(owners, fmt.Sprintf("%s/%d", filepath.Base(filepath.Dir(path)), record.PID))

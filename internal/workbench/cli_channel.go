@@ -18,6 +18,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/google/uuid"
 )
 
@@ -54,6 +55,9 @@ var cliChannelBundle = sync.OnceValue(func() []byte {
 
 // Exit status of the bootstrap when this helper version is not yet installed.
 const cliChannelMissing = 75
+
+const cliSessionStateUnavailable = "Не удалось прочитать состояние сессии. История чата сохранена."
+const cliTargetSessionUnavailable = "Не удалось создать сессию для целевого аккаунта. Повторите переключение."
 
 // cliChannelTimeout bounds each helper install and each channel attempt. A
 // guest answers within a second or two; tests that run the helper on a loaded
@@ -108,7 +112,7 @@ func (s *Server) installCLIChannel(ctx context.Context) error {
 	}
 	if err != nil {
 		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=install failure=guest_command context=%v", ctx.Err()))
-		return errors.New("电脑未能准备会话通道，聊天记录已保留。")
+		return usererror.Russian("Не удалось подготовить канал сессии. История чата сохранена.")
 	}
 	return nil
 }
@@ -260,13 +264,13 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 	}
 	if err != nil || json.Unmarshal(result.Bytes(), output) != nil {
 		failure := "guest_response"
-		message := "电脑未能读取会话状态，聊天记录已保留。"
+		message := cliSessionStateUnavailable
 		if errors.Is(lastCtxErr, context.DeadlineExceeded) {
-			failure, message = "timeout", "电脑读取运行环境超时，暂时无法获取会话状态。"
+			failure, message = "timeout", "Среда не ответила вовремя. Состояние сессии временно недоступно."
 		} else if err != nil {
 			failure = "guest_command"
 			if transportLost {
-				failure, message = "ssh_connection", "电脑暂时无法连接运行环境，聊天记录已保留。"
+				failure, message = "ssh_connection", "Не удалось подключиться к среде. История чата сохранена."
 			}
 		}
 		// Record transport and protocol evidence without terminal output,
@@ -548,7 +552,7 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 	}
 	if current.Unchanged {
 		if !known || current.Token != cached.current.Token {
-			return mobileSession{}, errors.New("电脑未能读取会话状态，聊天记录已保留。")
+			return mobileSession{}, errors.New(cliSessionStateUnavailable)
 		}
 		hint := current.LoginHint
 		current = cached.current
@@ -575,7 +579,7 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 				record, err = m.record(s.profile, id)
 				if err == nil && record.CLIID == sampledCLI && record.Connection == sampledConnection &&
 					record.Switch != nil && record.Switch.Phase == "starting" {
-					record.Switch.Phase, record.Switch.Error = "prepared", "目标账号未建立会话，请重试交接"
+					record.Switch.Phase, record.Switch.Error = "prepared", cliTargetSessionUnavailable
 					record.changed()
 					err = writePrivate(mobileRecordPath(s.profile, id), record)
 				}
@@ -588,7 +592,7 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 		return record.snapshot(), nil
 	}
 	if !cliWorkspaceWithin(current.Workspace, root) {
-		return mobileSession{}, errors.New("终端的项目已变化，请重新读取会话列表")
+		return mobileSession{}, usererror.Russian("Проект терминала изменился. Обновите список сессий.")
 	}
 	if terminal := s.recordTerminal(record); terminal != nil && current.Connection != "" && current.Workspace != "" {
 		terminal.mu.Lock()
@@ -641,7 +645,7 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 			}
 		} else if !current.Running {
 			if owner := s.terminals.get(record.TerminalID); owner == nil || !owner.ownsConversation() {
-				record.Switch.Phase, record.Switch.Error = "prepared", "目标账号未建立会话，请重试交接"
+				record.Switch.Phase, record.Switch.Error = "prepared", cliTargetSessionUnavailable
 			}
 		}
 	}
@@ -688,7 +692,7 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 		for _, previous := range record.LegacyTurns {
 			if previous.ID == input["request_id"] {
 				if previous.Prompt != input["text"] {
-					return mobileSession{}, errors.New("同一发送编号已用于另一条消息")
+					return mobileSession{}, usererror.Russian("Этот идентификатор отправки уже используется другим сообщением.")
 				}
 				view := record.snapshot()
 				view.AcknowledgedRequestID = previous.ID
@@ -697,10 +701,10 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 		}
 	}
 	if record.Connection == "" {
-		return mobileSession{}, errors.New("会话连接尚未就绪，请稍后重试")
+		return mobileSession{}, usererror.Russian("Подключение к сессии ещё не готово. Повторите попытку позже.")
 	}
 	if record.Archived {
-		return mobileSession{}, errors.New("此会话已归档，请先撤销归档")
+		return mobileSession{}, usererror.Russian("Сессия архивирована. Сначала восстановите её из архива.")
 	}
 	input["cli_id"], input["connection"] = record.CLIID, record.Connection
 	var response struct {
@@ -840,7 +844,7 @@ func (s *Server) stopTerminalConversation(ctx context.Context, view mobileSessio
 		return view, errors.New("Claude 已暂停，请先继续对话")
 	}
 	if len(view.Turns) == 0 || view.Turns[len(view.Turns)-1].ID != turnID || view.Turns[len(view.Turns)-1].Status != "running" {
-		return view, errors.New("本轮运行状态已变化，请重新读取")
+		return view, usererror.Russian("Состояние текущего запуска изменилось. Обновите сессию.")
 	}
 	s.mobileCLI.mu.Lock()
 	record, err := s.mobileCLI.record(s.profile, view.ID)
@@ -850,7 +854,7 @@ func (s *Server) stopTerminalConversation(ctx context.Context, view mobileSessio
 	}
 	terminal := s.recordTerminal(record)
 	if terminal == nil {
-		return view, errors.New("请在电脑终端停止这次运行")
+		return view, usererror.Russian("Остановите этот запуск в терминале на компьютере.")
 	}
 	s.account.mu.Lock()
 	if !s.mobileAuthorized(ctx) {

@@ -45,7 +45,7 @@ func (s *Server) registerGuestDiskRecovery(mux *discoverableMux, execute func(co
 			return
 		}
 		if input.Action != "inspect" && input.Action != "clean-packages" {
-			http.Error(w, "缓存操作请求无效", 400)
+			russianHTTPError(w, "Недопустимый запрос операции с кешем.", 400)
 			return
 		}
 		if !s.op.TryLock() {

@@ -67,8 +67,8 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
             let alert = NSAlert()
-            alert.messageText = "允许 Codex 为这条命令使用网络？"
-            alert.informativeText = "项目「\(URL(fileURLWithPath: project).lastPathComponent)」。选择「允许一次」仅放行本条命令；选择「本会话始终允许」将放行当前 Codex 会话期间后续项目内命令的网络访问。"
+            alert.messageText = "Разрешить Codex доступ к сети для этой команды?"
+            alert.informativeText = "Проект «\(URL(fileURLWithPath: project).lastPathComponent)». «Разрешить один раз» действует только для этой команды. «Разрешить на время сессии» также разрешает сетевой доступ для последующих команд в этом проекте в текущей сессии Codex."
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 165))
             scroll.hasVerticalScroller = true
             let details = NSTextView(frame: scroll.contentView.bounds)
@@ -76,12 +76,12 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             details.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             details.isVerticallyResizable = true
             details.textContainer?.widthTracksTextView = true
-            details.string = "工作目录　\(cwd)\n\n\(command)"
+            details.string = "Рабочий каталог: \(cwd)\n\n\(command)"
             scroll.documentView = details
             alert.accessoryView = scroll
-            let allowOnce = alert.addButton(withTitle: "允许一次")
-            let allowSession = alert.addButton(withTitle: "本会话始终允许")
-            let cancel = alert.addButton(withTitle: "取消")
+            let allowOnce = alert.addButton(withTitle: "Разрешить один раз")
+            let allowSession = alert.addButton(withTitle: "Разрешить на время сессии")
+            let cancel = alert.addButton(withTitle: "Отмена")
             allowOnce.keyEquivalent = ""
             allowSession.keyEquivalent = ""
             cancel.keyEquivalent = "\u{1b}"
@@ -118,7 +118,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             }
         } catch {
             let alert = NSAlert()
-            alert.messageText = error is CageUpdateBusy ? "Cage 更新进行中" : "无法打开 Cage 工作台"
+            alert.messageText = error is CageUpdateBusy ? "Cage обновляется" : "Не удалось открыть рабочее пространство Cage"
             alert.informativeText = error.localizedDescription
             alert.runModal()
             return

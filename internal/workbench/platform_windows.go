@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,7 +35,7 @@ func processExists(pid int) bool {
 	return windows.GetExitCodeProcess(h, &code) != nil || code == 259
 }
 func terminateLegacy(pid int) error {
-	return errors.New("Windows 不支持接管未验证的旧版后台")
+	return usererror.Russian("Windows не поддерживает подключение к неподтверждённому устаревшему бэкенду.")
 }
 func detachedProcessAttributes(breakaway bool, visibility windowVisibility) *syscall.SysProcAttr {
 	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW)

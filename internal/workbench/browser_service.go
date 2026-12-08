@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 var (
 	errBrowserNotReady = errors.New("环境尚未就绪")
-	errBrowserBusy     = errors.New("环境正在执行其他操作")
+	errBrowserBusy     = usererror.Russian("Среда занята другой операцией.")
 )
 
 type browserInputError struct{ error }
@@ -138,7 +139,7 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 			((input.Mode == "delete" || input.Mode == "details") && len(input.CookieKey) != 64) ||
 			(input.Mode == "set" && input.CookieKey != "" && !validCookieKey(input.CookieKey)) ||
 			(input.Mode != "set" && input.Cookie != nil)) {
-			return nil, browserInputError{errors.New("Cookie 操作或目标标签无效")}
+			return nil, browserInputError{usererror.Russian("Недопустимое действие с файлами cookie или недействительная вкладка.")}
 		}
 		if action == "cookies" && input.Mode == "set" {
 			if err := validBrowserCookie(input.Cookie); err != nil {
@@ -147,11 +148,11 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 		}
 		if action == "cookies" && input.Mode == "delete-selected" {
 			if len(input.CookieKeys) == 0 {
-				return nil, browserInputError{errors.New("请选择要删除的 Cookie")}
+				return nil, browserInputError{usererror.Russian("Выберите файлы cookie для удаления.")}
 			}
 			for _, key := range input.CookieKeys {
 				if !validCookieKey(key) {
-					return nil, browserInputError{errors.New("所选 Cookie 无效")}
+					return nil, browserInputError{usererror.Russian("Выбранный файл cookie недействителен.")}
 				}
 			}
 		}
@@ -161,21 +162,21 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 			}
 		}
 		if (action == "copy-context" || action == "copy" || action == "cut") && (input.ID == "" || !validInputToken(input.Context)) {
-			return nil, browserInputError{errors.New("复制操作或目标标签无效")}
+			return nil, browserInputError{usererror.Russian("Недопустимое действие копирования или недействительная вкладка.")}
 		}
 		if action == "resize" && !validDisplayDensity(input.Scale) {
-			return nil, browserInputError{errors.New("画面像素密度无效")}
+			return nil, browserInputError{usererror.Russian("Недопустимая плотность пикселей изображения.")}
 		}
 		if action == "wheel" {
 			// The guest's controller scrolls a page by a distance.
 			if !validWheel(input) {
-				return nil, browserInputError{errors.New("滚动位置或距离无效")}
+				return nil, browserInputError{usererror.Russian("Недопустимая позиция или расстояние прокрутки.")}
 			}
 			body, _ := json.Marshal(map[string]int{"x": input.X, "y": input.Y, "deltaX": input.DeltaX, "deltaY": input.DeltaY})
 			return s.guestAPI(ctx, token, method, "/wheel", body)
 		}
 		if action == "insert-text" && (input.ID == "" || input.Text == "" || len(input.Text) > 8192) {
-			return nil, browserInputError{errors.New("输入文字或目标标签无效")}
+			return nil, browserInputError{usererror.Russian("Недопустимый текст или недействительная вкладка.")}
 		}
 		if action == "ime" {
 			selectionLimit := 0
@@ -189,7 +190,7 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 			validTarget := input.Target == "browser" && input.ID != "" || input.Target == "desktop" && input.ID == "desktop"
 			validSession := input.Mode == "status" || validInputToken(input.Session)
 			if !validTarget || !validMode || !validSession || input.Mode == "begin" && !validInputToken(input.Context) || input.Sequence < 0 || len(input.Text) > 8192 || input.SelectionStart < 0 || input.SelectionEnd < input.SelectionStart || input.SelectionEnd > selectionLimit {
-				return nil, browserInputError{errors.New("输入法组合状态无效")}
+				return nil, browserInputError{usererror.Russian("Недопустимое состояние композиции метода ввода.")}
 			}
 		}
 		if action == "new" && input.URL == "" {
@@ -224,7 +225,7 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 		data, err = s.browserStateForHost(data)
 	}
 	if len(data) > browserResponseLimit {
-		return nil, errors.New("浏览器响应超出大小限制")
+		return nil, usererror.Russian("Ответ браузера превышает допустимый размер.")
 	}
 	return data, err
 }
@@ -235,7 +236,7 @@ func validCookieKey(key string) bool {
 
 func validBrowserHistory(input *browserInput) error {
 	if input == nil {
-		return errors.New("历史记录操作无效")
+		return usererror.Russian("Недопустимое действие с историей.")
 	}
 	if input.Mode == "" {
 		input.Mode = "list"
@@ -244,17 +245,17 @@ func validBrowserHistory(input *browserInput) error {
 	case "list":
 		input.Query = strings.TrimSpace(input.Query)
 		if len(input.Query) > 500 {
-			return errors.New("搜索词过长，请缩短后重试")
+			return usererror.Russian("Поисковый запрос слишком длинный. Сократите его и повторите попытку.")
 		}
 		if input.Limit < 0 || input.Limit > 500 {
-			return errors.New("历史记录条数无效")
+			return usererror.Russian("Недопустимое количество записей истории.")
 		}
 		if math.IsNaN(input.StartTime) || math.IsInf(input.StartTime, 0) || input.StartTime < 0 ||
 			math.IsNaN(input.EndTime) || math.IsInf(input.EndTime, 0) || input.EndTime < 0 {
-			return errors.New("历史记录时间范围无效")
+			return usererror.Russian("Недопустимый диапазон дат для истории.")
 		}
 		if input.URL != "" || input.Range != "" {
-			return errors.New("历史记录查询参数无效")
+			return usererror.Russian("Недопустимые параметры поиска по истории.")
 		}
 		return nil
 	case "delete":
@@ -264,7 +265,7 @@ func validBrowserHistory(input *browserInput) error {
 			(parsed.Scheme != "http" && parsed.Scheme != "https") ||
 			parsed.Hostname() == "" || parsed.User != nil ||
 			(parsed.Hostname() == "127.0.0.1" && parsed.Port() == "18080") {
-			return errors.New("历史记录地址无效")
+			return usererror.Russian("Недопустимый адрес записи истории.")
 		}
 		return nil
 	case "clear":
@@ -275,10 +276,10 @@ func validBrowserHistory(input *browserInput) error {
 		case "hour", "day", "week", "all":
 			return nil
 		default:
-			return errors.New("清除范围无效")
+			return usererror.Russian("Недопустимый диапазон очистки.")
 		}
 	default:
-		return errors.New("历史记录操作无效")
+		return usererror.Russian("Недопустимое действие с историей.")
 	}
 }
 
@@ -286,29 +287,29 @@ func validBrowserHistory(input *browserInput) error {
 // the site, prefix and SameSite rules because they depend on the tab's page.
 func validBrowserCookie(cookie *browserCookieInput) error {
 	if cookie == nil {
-		return errors.New("Cookie 内容无效")
+		return usererror.Russian("Недопустимое содержимое cookie.")
 	}
 	if cookie.Partitioned {
-		return errors.New("暂不支持新增或编辑分区 Cookie")
+		return usererror.Russian("Добавление и изменение разделённых cookie пока не поддерживается.")
 	}
 	invalid := func(text string) bool {
 		return strings.ContainsFunc(text, func(r rune) bool { return r < 0x20 || r == 0x7f || r == ';' })
 	}
 	switch {
 	case cookie.Name == "" || strings.TrimSpace(cookie.Name) != cookie.Name || invalid(cookie.Name) || strings.Contains(cookie.Name, "="):
-		return errors.New("Cookie 名称不能为空，且不能包含空格开头结尾、控制字符、分号或等号")
+		return usererror.Russian("Имя cookie должно быть непустым. Пробелы в начале и конце, управляющие символы, точка с запятой и знак равенства недопустимы.")
 	case strings.TrimSpace(cookie.Value) != cookie.Value || invalid(cookie.Value):
-		return errors.New("Cookie 值不能以空格开头结尾，且不能包含控制字符或分号")
+		return usererror.Russian("Значение cookie не может начинаться или заканчиваться пробелом либо содержать управляющие символы или точку с запятой.")
 	case len(cookie.Name)+len(cookie.Value) > 4096:
-		return errors.New("Cookie 名称与值合计不能超过 4096 字节")
+		return usererror.Russian("Имя и значение cookie в сумме не могут превышать 4096 байт.")
 	case cookie.Domain == "" || len(cookie.Domain) > 254 || invalid(cookie.Domain):
-		return errors.New("只能为当前网站的主机名或其上级域名设置 Cookie")
+		return usererror.Russian("Cookie можно задать только для хоста текущего сайта или его родительского домена.")
 	case !strings.HasPrefix(cookie.Path, "/") || len(cookie.Path) > 1024 || invalid(cookie.Path):
-		return errors.New("Cookie 路径必须以 / 开头，且不超过 1024 字节")
+		return usererror.Russian("Путь cookie должен начинаться с / и занимать не более 1024 байт.")
 	case cookie.SameSite != "" && cookie.SameSite != "Strict" && cookie.SameSite != "Lax" && cookie.SameSite != "None":
-		return errors.New("SameSite 取值无效")
+		return usererror.Russian("Недопустимое значение SameSite.")
 	case cookie.Expires < 0:
-		return errors.New("过期时间必须晚于当前时间；删除 Cookie 请使用删除")
+		return usererror.Russian("Срок действия должен быть в будущем. Для удаления cookie используйте команду удаления.")
 	}
 	return nil
 }

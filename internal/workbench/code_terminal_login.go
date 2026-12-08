@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"context"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"time"
 )
 
@@ -69,10 +69,10 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			s.discardUnusedClaudeProfile(ctx, draft.GuestID)
 		}
 		if err == nil && selected.ID == "" {
-			err = errors.New("未完成 Claude 登录")
+			err = usererror.Russian("Вход в Claude не завершён.")
 		}
 		if err == nil && expectedID != "" && selected.ID != expectedID {
-			err = errors.New("登录身份与所选账号不同，请重新选择启动账号")
+			err = usererror.Russian("Аккаунт, с которым выполнен вход, отличается от выбранного. Выберите аккаунт для запуска снова.")
 		}
 		if err == nil {
 			// Admission within the same operation and unlock epoch as an

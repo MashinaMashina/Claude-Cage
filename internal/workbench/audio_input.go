@@ -44,21 +44,21 @@ func (s *Server) audioInput(w http.ResponseWriter, r *http.Request) {
 	available := !s.closing && !s.guestUpdateRequired
 	s.mu.Unlock()
 	if !available || !s.vmRunning() {
-		http.Error(w, "请先启动并更新 Cage 环境", http.StatusConflict)
+		russianHTTPError(w, "Сначала запустите и обновите среду Cage.", http.StatusConflict)
 		return
 	}
 	// The plain request answers whether a connection would be accepted, so a
 	// window that cannot have the microphone learns it without opening one.
 	command, renderErr := s.linuxTemplate(audioInputBridgeCommand)
 	if renderErr != nil {
-		http.Error(w, "音频创建配置无效", http.StatusConflict)
+		russianHTTPError(w, "Некорректные параметры аудиоподключения.", http.StatusConflict)
 		return
 	}
 	upgrade := websocket.IsWebSocketUpgrade(r)
 	s.mu.Lock()
 	if s.audioInputClients >= 1 {
 		s.mu.Unlock()
-		http.Error(w, "麦克风连接已由其他工作台窗口占用", http.StatusConflict)
+		russianHTTPError(w, "Микрофон уже используется другим окном Cage.", http.StatusConflict)
 		return
 	}
 	if upgrade {
@@ -76,19 +76,19 @@ func (s *Server) audioInput(w http.ResponseWriter, r *http.Request) {
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		http.Error(w, "麦克风连接未能建立", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось подключить микрофон.", http.StatusBadGateway)
 		return
 	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdinPipe.Close()
-		http.Error(w, "麦克风连接未能建立", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось подключить микрофон.", http.StatusBadGateway)
 		return
 	}
 	if err = cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
 		_ = stdoutPipe.Close()
-		http.Error(w, "麦克风连接未能建立", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось подключить микрофон.", http.StatusBadGateway)
 		return
 	}
 	defer func() {

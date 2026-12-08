@@ -464,9 +464,9 @@ def view(config, session_id, path=None):
     modified = max(path.stat().st_mtime if path else 0, float(state.get("updated_at", 0)))
     notice = state.get("native_ccs_notice", "")
     if state.get("blocked"):
-        notice = "这台主机的 Claude Code 管理策略关闭了 Channels，请由主机管理员处理。"
+        notice = "Политика Claude Code на этом компьютере отключила Channels. Обратитесь к администратору компьютера."
     elif state.get("policy_unavailable"):
-        notice = "Cage 默认环境的通道配置未能更新，请在电脑更新环境组件。"
+        notice = "Не удалось обновить настройки канала основной среды Cage. Обновите компоненты среды на компьютере."
     return {"cli_id": session_id, "config": str(config), "connection": "" if external else connection, "external_running": external, "native_ccs_unverified": bool(state.get("native_ccs_unverified")),
             "workspace": workspace or state.get("workspace", ""), "title": title or queued_title or "Claude Code",
             "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", "active": bool(managed and (state.get("busy") or state.get("approvals"))), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
@@ -670,12 +670,12 @@ def hook(connection):
     event = payload.get("hook_event_name")
     with state_file(connection) as state:
         if event == "UserPromptSubmit" and state.get("login_subject") and client_runtime().get("changed_prompt_login", lambda _: False)(state):
-            return {"decision": "block", "reason": "正在核对这个终端已更改的 Claude 登录，请稍后继续。"}
+            return {"decision": "block", "reason": "Проверяется изменившийся вход в Claude в этом терминале. Подождите перед продолжением."}
         if state.get("account_switch"):
             if event == "UserPromptSubmit":
-                return {"decision": "block", "reason": "正在切换账号，请在目标会话中继续。"}
+                return {"decision": "block", "reason": "Идёт переключение аккаунта. Продолжите в целевой сессии."}
             if event == "PreToolUse":
-                return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": "正在切换账号。"}}
+                return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": "Идёт переключение аккаунта."}}
         state["updated_at"] = time.time()
         state["cli_id"] = identifier(payload["session_id"])
         state["workspace"] = payload.get("cwd", state.get("workspace", ""))
@@ -788,7 +788,7 @@ def running_sessions(config=""):
             raise SystemExit(76)
         raise
     if listing.returncode != 0:
-        raise ValueError("无法检查原会话是否仍在运行")
+        raise ValueError("Не удалось проверить, работает ли исходная сессия.")
     return [row for row in json.loads(listing.stdout) if live(row.get("pid"))]
 
 
@@ -829,7 +829,7 @@ def handoff_session(request):
         return {"running": True, "channel_ready": True}
     for row in rows:
         if not workspace_within(row.get("cwd") or "", workspace):
-            raise ValueError("原会话的项目已变化，请重新读取会话列表")
+            raise ValueError("Проект исходной сессии изменился. Обновите список сессий.")
         # A waiting CLI has no executing tool. Resume its task on the shared
         # channel so any permission decision is requested again on the phone.
         if row.get("status") not in ("idle", "waiting") or row.get("kind") != "interactive":
@@ -878,7 +878,7 @@ def prepare_account_switch(request):
     if receipt.exists():
         saved = read_json(receipt)
         if saved["binding"] != binding:
-            raise ValueError("账号交接编号已用于另一项操作")
+            raise ValueError("Этот идентификатор передачи аккаунта уже используется другой операцией.")
         return {"transcript": str(folder / "history.jsonl")}
     state = {}
     paused_notice = "Claude 已暂停，原会话仍占用此账号，请先继续对话"
@@ -888,20 +888,20 @@ def prepare_account_switch(request):
         if terminal_status(existing_state) == "paused" or any_paused(rows):
             raise ValueError(paused_notice)
         if existing_connection or rows:
-            raise ValueError("原会话正在运行或已在其他终端打开，请先结束后再用其他账号继续")
+            raise ValueError("Исходная сессия выполняется или открыта в другом терминале. Завершите её перед продолжением с другим аккаунтом.")
     else:
         if terminal_status(read_json(ROOT / connection / "state.json", {})) == "paused":
             raise ValueError(paused_notice)
         with state_file(connection) as state:
             if state.get("cli_id") != sid or config_key(state.get("config")) != config_key(config) or state.get("workspace") != workspace:
-                raise ValueError("原会话身份或项目已变化，请刷新后重试")
+                raise ValueError("Аккаунт или проект исходной сессии изменился. Обновите состояние и повторите попытку.")
             if terminal_status(state) == "paused":
                 raise ValueError(paused_notice)
             if state.get("busy") or state.get("approvals") or state.get("pending_send") or state.get("sent"):
-                raise ValueError("原会话仍有任务、待发消息或审批，请结束后再切换账号")
+                raise ValueError("В исходной сессии остались задачи, сообщения к отправке или запросы подтверждения. Завершите их перед переключением аккаунта.")
             existing = state.get("account_switch")
             if existing and existing != switch_id:
-                raise ValueError("此会话已有账号交接尚未完成")
+                raise ValueError("Переключение аккаунта в этой сессии уже начато и ещё не завершилось.")
             # A manually reopened Claude may own the session after the original
             # terminal closed. Inspect it before fencing the old connection.
             rows = active_sessions(sid, str(config))
@@ -913,15 +913,15 @@ def prepare_account_switch(request):
     # child of the source. The registry does not expose a complete ancestry.
     listing = subprocess.run(["claude", "agents", "--json"], env={**os.environ, "CLAUDE_CONFIG_DIR": str(config)}, capture_output=True, text=True, timeout=10)
     if listing.returncode != 0:
-        raise ValueError("无法确认后台任务，未切换账号")
+        raise ValueError("Не удалось проверить фоновые задачи. Аккаунт остался прежним.")
     agents = json.loads(listing.stdout)
     if not connection and any(row.get("sessionId") == sid and live(row.get("pid")) for row in agents):
-        raise ValueError("原会话正在运行或已在其他终端打开，请先结束后再用其他账号继续")
+        raise ValueError("Исходная сессия выполняется или открыта в другом терминале. Завершите её перед продолжением с другим аккаунтом.")
     if any(row.get("sessionId") != sid and live(row.get("pid")) for row in agents):
-        raise ValueError("原账号仍有其他执行任务，请结束后台任务后再交接")
+        raise ValueError("На исходном аккаунте ещё выполняются другие задачи. Завершите их перед переключением.")
     for row in rows:
         if not workspace_within(row.get("cwd") or "", workspace) or row.get("status") != "idle" or row.get("kind") != "interactive":
-            raise ValueError("原 Claude Code 尚未安全停止，请先结束本轮任务")
+            raise ValueError("Исходный Claude Code ещё не остановился. Сначала завершите текущую задачу.")
     pid = state.get("pid") if terminal_status(state) != "exited" else None
     fingerprint = process_fingerprint(pid) if live(pid) else ""
     def executing():
@@ -932,7 +932,7 @@ def prepare_account_switch(request):
         status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
         return bool(status.stdout.strip()) and not status.stdout.lstrip().startswith("Z")
     if executing() and not any(row.get("pid") == pid for row in rows):
-        raise ValueError("无法核对原进程状态，请先退出原 Claude Code 后重试")
+        raise ValueError("Не удалось проверить состояние исходного процесса. Закройте исходный Claude Code и повторите попытку.")
     for row in rows:
         if process_status(row["pid"]) == "paused":
             if connection:
@@ -955,10 +955,10 @@ def prepare_account_switch(request):
             while executing() and time.monotonic() < deadline:
                 time.sleep(.05)
     if executing():
-        raise ValueError("原进程尚未退出，未启动目标账号")
+        raise ValueError("Исходный процесс ещё работает. Целевой аккаунт не запущен.")
     path = session_transcript(config, sid)
     if path is None:
-        raise ValueError("原会话历史不可用，未切换账号")
+        raise ValueError("История исходной сессии недоступна. Аккаунт остался прежним.")
     pending = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
@@ -968,7 +968,7 @@ def prepare_account_switch(request):
         # creates (.claude/worktrees/<name>) and subdirectories stay inside the
         # project; history from an unrelated project is still refused.
         if row.get("cwd") and not workspace_within(row["cwd"], workspace):
-            raise ValueError("历史项目与当前项目不一致")
+            raise ValueError("Проект в истории отличается от текущего проекта.")
         blocks = (row.get("message") or {}).get("content", [])
         if not isinstance(blocks, list):
             continue
@@ -978,7 +978,7 @@ def prepare_account_switch(request):
             elif block.get("type") == "tool_result":
                 pending.discard(block.get("tool_use_id"))
     if pending:
-        raise ValueError("历史仍有结果未确认的工具，不能自动接续")
+        raise ValueError("В истории есть вызовы инструментов с неподтверждённым результатом. Автоматическое продолжение недоступно.")
     folder.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
     copy_history(config / "file-history" / sid, folder / "file-history" / sid)
     target = folder / "history.jsonl"
@@ -1004,7 +1004,7 @@ def cancel_account_switch(request):
     if request["connection"]:
         with state_file(identifier(request["connection"])) as state:
             if state.get("cli_id") != identifier(request["cli_id"]) or state.get("account_switch") not in (None, switch_id):
-                raise ValueError("原会话交接已变化")
+                raise ValueError("Состояние передачи исходной сессии изменилось.")
             state.pop("account_switch", None)
     # The source may already be stopped, but it remains resumable. Remove only
     # this operation's frozen copy so a later retry cannot use stale history.
@@ -1043,10 +1043,10 @@ def purge_session(request):
     config = config.resolve()
     workspace = request["workspace"].rstrip("/")
     if active_session(session_id, str(config)):
-        raise ValueError("Claude Code 仍在运行这段会话，请先结束原终端中的 Claude Code")
+        raise ValueError("Сессия ещё выполняется в Claude Code. Сначала завершите Claude Code в исходном терминале.")
     projects = config / "projects"
     if projects.is_symlink():
-        raise ValueError("会话目录是符号链接，请检查主机配置")
+        raise ValueError("Каталог сессии является символической ссылкой. Проверьте конфигурацию компьютера.")
     key = hashlib.sha256((str(config) + "\n" + session_id).encode()).hexdigest()
     receipt = ROOT.parent / "cli-deleted" / (key + ".json")
     pending = read_json(receipt, {})
@@ -1057,20 +1057,20 @@ def purge_session(request):
     for path in paths:
         source = transcript_file(path)
         if path.parent.is_symlink():
-            raise ValueError("会话历史路径已变化，请检查主机配置")
+            raise ValueError("Путь к истории сессии изменился. Проверьте конфигурацию компьютера.")
         if source is None:
             # An interrupted purge may have removed the verified backing file
             # immediately before unlinking this alias. Only finish that alias.
             if path.is_symlink() and not path.exists() and verified_links.get(str(path)) == str(path.readlink()):
                 continue
-            raise ValueError("会话历史路径已变化，请检查主机配置")
+            raise ValueError("Путь к истории сессии изменился. Проверьте конфигурацию компьютера.")
         directory, _ = history_summary(source)
         if not workspace_within(directory, workspace):
-            raise ValueError("会话历史与已授权项目不一致")
+            raise ValueError("История сессии относится к другому проекту.")
         if path.is_symlink():
             verified_links[str(path)] = str(path.readlink())
     if not paths and request.get("expect_history") and not receipt.exists():
-        raise ValueError("当前账号配置中未找到原始会话，请核对主机配置后重试")
+        raise ValueError("Исходная сессия не найдена в текущем профиле аккаунта. Проверьте конфигурацию компьютера и повторите попытку.")
     # The SDK's delete_session removes the transcript and its sibling session
     # directory. Keep a content-free receipt so a lost response can be retried.
     save(receipt, {"cli_id": session_id, "config": str(config), "complete": False, "links": verified_links})
@@ -1090,7 +1090,7 @@ def purge_session(request):
         state = read_json(path, {})
         if state.get("cli_id") == session_id and config_key(state.get("config")) == config_key(config):
             if terminal_status(state) != "exited":
-                raise ValueError("会话通道尚未退出，请稍后重试")
+                raise ValueError("Канал сессии ещё не завершил работу. Повторите попытку позже.")
             shutil.rmtree(path.parent)
     identity = ROOT.parent / "mobile-cli-identities" / session_id
     identity.unlink(missing_ok=True)
@@ -1158,7 +1158,7 @@ def launch(request):
     _, previous = connection_for(session_id, config_directory("default"))
     if request.get("resume"):
         if active_session(request["resume"]):
-            raise ValueError("原会话仍在电脑终端运行，请先结束该终端中的 Claude Code 再接续")
+            raise ValueError("Исходная сессия ещё выполняется в терминале компьютера. Завершите в нём Claude Code перед продолжением.")
     command = _runtime["command_text"](__file__, ["hook", connection])
     events = ("SessionStart", "UserPromptSubmit", "MessageDisplay", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd")
     handler = {"type": "command", "command": command, "timeout": 5}
@@ -1184,7 +1184,7 @@ def launch(request):
     save(folder / "mcp.json", config)
     with state_file(connection) as state:
         if terminal_status(state) != "exited":
-            raise ValueError("目标会话已有进程，未重复启动")
+            raise ValueError("Для целевой сессии уже есть процесс. Второй процесс не запущен.")
         state.update(codex_enabled=request.get("codex_enabled") is True, cli_id=session_id, config=str(config_directory("default")), login_subject=_controller_context.get("ACCOUNT_SUBJECT"),
                      workspace=str(Path.cwd()), pid=os.getpid(), closed=False, updated_at=time.time(), approvals=[], busy=False,
                      channel_pid=None, pending_send=None, display=None, stopped=False,
@@ -1216,12 +1216,12 @@ def launch(request):
             "--dangerously-load-development-channels", "server:" + connection]
     for directory in request.get("additional_directories", []):
         if not isinstance(directory, str) or not Path(directory).is_absolute() or not Path(directory).is_dir():
-            raise ValueError("项目文件夹未连接，请重新打开项目")
+            raise ValueError("Папка проекта не подключена. Откройте проект снова.")
         args += ["--add-dir", directory]
     if request.get("resume_transcript"):
         expected = ROOT.parent / "cli-account-switches" / identifier(request["switch_id"]) / "history.jsonl"
         if Path(request["resume_transcript"]) != expected or not expected.is_file():
-            raise ValueError("账号交接历史无效")
+            raise ValueError("История переключения аккаунта недействительна.")
         for frozen in (expected.parent / "file-history").glob("*"):
             copy_history(frozen, Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "file-history" / frozen.name)
         args += ["--resume", _runtime["path"](expected), "--fork-session", "--session-id", session_id]
@@ -1277,9 +1277,9 @@ def serve(connection):
                 delegate = mailbox and action in ("codex-read", "codex-done")
                 with state_file(connection, readonly=delegate) as state:
                     if request["cli_id"] != state.get("cli_id") or state.get("closed"):
-                        raise ValueError("终端已切换会话，请重新读取列表")
+                        raise ValueError("Сессия в терминале изменилась. Обновите список сессий.")
                     if state.get("account_switch"):
-                        raise ValueError("此会话正在切换账号，请等待交接完成")
+                        raise ValueError("В этой сессии идёт переключение аккаунта. Дождитесь его завершения.")
                     if terminal_status(state) == "paused" and not delegate:
                         raise ValueError("Claude 已暂停，请先继续对话")
                     if delegate:
@@ -1289,16 +1289,16 @@ def serve(connection):
                         request_id = identifier(request["request_id"])
                         text = request["text"]
                         if not text.strip() or len(text.encode()) > PROMPT_LIMIT:
-                            raise ValueError("消息为空或过长")
+                            raise ValueError("Сообщение пустое или слишком длинное.")
                         digest = hashlib.sha256(text.encode()).hexdigest()
                         requests = state.setdefault("requests", {})
                         previous = requests.get(request_id)
                         if previous is not None:
                             if previous != digest:
-                                raise ValueError("同一发送编号已用于另一条消息")
+                                raise ValueError("Этот идентификатор отправки уже используется другим сообщением.")
                         else:
                             if state.get("busy") or state.get("pending_send"):
-                                raise ValueError("这段会话已有消息正在处理，请等待后重试")
+                                raise ValueError("В этой сессии уже обрабатывается сообщение. Подождите и повторите попытку.")
                             state.pop("stopped", None)
                             state["pending_send"] = request_id
                             requests[request_id] = digest
@@ -1310,7 +1310,7 @@ def serve(connection):
                     elif action == "approve":
                         pending = state.get("approvals", [])
                         if not pending or pending[0]["id"] != request["approval_id"] or type(request["allow"]) is not bool:
-                            raise ValueError("审批已结束，请重新读取会话")
+                            raise ValueError("Подтверждение уже завершено. Обновите сессию.")
                         approval = pending.pop(0)
                         emit({"method": "notifications/claude/channel/permission", "params": {
                             "request_id": approval["relay_id"], "behavior": "allow" if request["allow"] else "deny"}})
@@ -1347,7 +1347,7 @@ def serve(connection):
             except ConnectionRefusedError:
                 Path(address).unlink()
             else:
-                raise ValueError("会话通道已在运行")
+                raise ValueError("Канал сессии уже запущен.")
     with socketserver.ThreadingUnixStreamServer(address, Handler) as server:
         server.daemon_threads = True
         os.chmod(address, 0o600)

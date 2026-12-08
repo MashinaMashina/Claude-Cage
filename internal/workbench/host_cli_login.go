@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"time"
 )
 
@@ -38,7 +39,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 		}
 		a := list.find(id)
 		if a == nil {
-			return errors.New("CLI 所选账号已移除，请用 cage account use auto 恢复自动分配")
+			return usererror.Russian("Аккаунт, выбранный для CLI, удалён. Восстановите автоматическое назначение командой cage account use auto.")
 		}
 		if a.Source == "managed" {
 			loginID = a.ID
@@ -124,7 +125,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			}
 			var tab struct{ ID string }
 			if json.Unmarshal(reply, &tab) != nil || tab.ID == "" {
-				return errors.New("Cage 浏览器未能打开 Claude 页面")
+				return usererror.Russian("Браузер Cage не смог открыть страницу Claude.")
 			}
 			s.requestCLIBrowser(hostCLIFocus{Tab: tab.ID})
 			return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
@@ -157,14 +158,14 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	success, guest, account := t.exitOK && !t.dismissed, t.loginGuestID, t.claudeAccountID
 	t.mu.Unlock()
 	if !success {
-		return errors.New("Claude 账号授权未完成")
+		return usererror.Russian("Авторизация аккаунта Claude не завершилась.")
 	}
 	reading, err := s.probeCodeLogin(ctx, guest, account)
 	if err != nil {
 		return err
 	}
 	if reading.subject() == "" {
-		return errors.New("Claude Code 尚未确认登录")
+		return usererror.Russian("Claude Code ещё не подтвердил вход.")
 	}
 	if err = s.confirmClaudeLogin(ctx, account); err != nil {
 		return err

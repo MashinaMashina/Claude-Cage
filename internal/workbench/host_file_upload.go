@@ -2,9 +2,9 @@ package workbench
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,7 +21,7 @@ type selectedHostFile struct {
 
 func openSelectedHostFiles(paths []string) ([]selectedHostFile, error) {
 	if len(paths) == 0 || len(paths) > 100 {
-		return nil, errors.New("请选择 1 至 100 个文件")
+		return nil, usererror.Russian("Выберите от 1 до 100 файлов.")
 	}
 	files := make([]selectedHostFile, 0, len(paths))
 	closeFiles := func() {
@@ -32,23 +32,23 @@ func openSelectedHostFiles(paths []string) ([]selectedHostFile, error) {
 	for _, path := range paths {
 		if !filepath.IsAbs(path) || !browserFileName(filepath.Base(path)) {
 			closeFiles()
-			return nil, errors.New("所选文件路径或名称无效")
+			return nil, usererror.Russian("Недопустимый путь или имя выбранного файла.")
 		}
 		before, err := os.Lstat(path)
 		if err != nil || !before.Mode().IsRegular() {
 			closeFiles()
-			return nil, errors.New("请选择本机普通文件；文件夹、链接或已删除的文件无法上传")
+			return nil, usererror.Russian("Выберите обычный локальный файл. Папки, ссылки и удалённые файлы загрузить нельзя.")
 		}
 		file, err := os.Open(path)
 		if err != nil {
 			closeFiles()
-			return nil, errors.New("无法读取所选文件，请检查文件权限")
+			return nil, usererror.Russian("Не удалось прочитать выбранный файл. Проверьте права доступа.")
 		}
 		after, err := file.Stat()
 		if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) || after.Size() > browserFileLimit {
 			file.Close()
 			closeFiles()
-			return nil, errors.New("所选文件已变化或超过 2 GB，请重新选择")
+			return nil, usererror.Russian("Выбранный файл изменился или превышает 2 ГБ. Выберите файл снова.")
 		}
 		files = append(files, selectedHostFile{file: file, name: filepath.Base(path), size: after.Size()})
 	}
@@ -61,7 +61,7 @@ func streamSelectedHostFiles(client *http.Client, origin, target, id string, fil
 		path := origin + "/api/input/files/" + target + "/" + id + "?" + url.Values{"name": {file.name}}.Encode()
 		request, err := http.NewRequest("POST", path, io.NewSectionReader(file.file, 0, file.size))
 		if err != nil {
-			return nil, errors.New("文件传递请求无效")
+			return nil, usererror.Russian("Недопустимый запрос на передачу файла.")
 		}
 		request.Header.Set("Origin", origin)
 		request.Header.Set("Content-Type", "application/octet-stream")
@@ -71,7 +71,7 @@ func streamSelectedHostFiles(client *http.Client, origin, target, id string, fil
 		}
 		response, err := client.Do(request)
 		if err != nil {
-			return nil, errors.New("文件传递中断，请重新选择文件后重试")
+			return nil, usererror.Russian("Передача файла прервана. Выберите файл снова и повторите попытку.")
 		}
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, 4097))
 		response.Body.Close()
@@ -86,7 +86,7 @@ func streamSelectedHostFiles(client *http.Client, origin, target, id string, fil
 			Path string `json:"path"`
 		}
 		if readErr != nil || len(data) > 4096 || json.Unmarshal(data, &result) != nil || !result.OK {
-			return nil, errors.New("文件传递未返回有效结果，请重试")
+			return nil, usererror.Russian("Получен недопустимый результат передачи. Повторите попытку.")
 		}
 		if result.Path != "" {
 			paths = append(paths, result.Path)
@@ -103,7 +103,7 @@ func UploadHostFiles(configPath, target, id string, paths []string) (map[string]
 
 func UploadHostFilesForConnection(configPath, connectionID, target, id string, paths []string) (map[string]any, error) {
 	if (target != "browser" && target != "desktop" && target != "terminal") || !validFileTargetID(target, id) {
-		return nil, errors.New("文件上传目标无效")
+		return nil, usererror.Russian("Недопустимое место загрузки файла.")
 	}
 	files, err := openSelectedHostFiles(paths)
 	if err != nil {
@@ -122,7 +122,7 @@ func UploadHostFilesForConnection(configPath, connectionID, target, id string, p
 	entry, _ := url.Parse(client.launch.URL)
 	status, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
 	if err != nil || status != http.StatusOK {
-		return nil, errors.New("无法连接文件上传会话")
+		return nil, usererror.Russian("Не удалось подключиться к сессии загрузки файла.")
 	}
 	if _, err = client.bindConnection(connectionID); err != nil {
 		return nil, err

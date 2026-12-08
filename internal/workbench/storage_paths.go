@@ -1,13 +1,13 @@
 package workbench
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 func (s *Server) validateStoragePlacement(directory string) error {
@@ -25,7 +25,7 @@ func (s *Server) validateStoragePlacement(directory string) error {
 			return err
 		}
 		if cage.StoragePathsOverlap(physical, target) {
-			return errors.New("环境存储目录与已共享的项目重叠，请选择项目以外的专用文件夹")
+			return usererror.Russian("Каталог хранилища среды пересекается с общим проектом. Выберите отдельную папку вне проекта.")
 		}
 	}
 	return nil
@@ -70,16 +70,16 @@ func validateHostProjectData(root, profile string) error {
 		}
 		for _, dir := range private {
 			if cage.StoragePathsOverlap(root, dir) {
-				return errors.New("Cage 配置、环境存储及备份不能共享")
+				return usererror.Russian("Каталоги конфигурации Cage, хранилища среды и резервных копий нельзя открыть для общего доступа.")
 			}
 		}
 	}
 	refs := mounts.Refs(paths.Host(home), "", paths.Host(defaultProfile))
 	if _, unsafe := mounts.UnsafeLocation(paths.Host(root), refs); unsafe {
-		return errors.New("请选择具体项目，不要共享主目录、Cage 配置或包含配置的上级目录")
+		return usererror.Russian("Выберите конкретный проект. Домашний каталог, каталог конфигурации Cage и его родительские каталоги использовать нельзя.")
 	}
 	if _, unsafe := mounts.GitDirShare(paths.Host(root)); unsafe {
-		return errors.New("请选择项目根目录，不要共享 Git 等版本控制元数据目录")
+		return usererror.Russian("Выберите корневой каталог проекта. Служебные каталоги Git и других систем контроля версий использовать нельзя.")
 	}
 	return nil
 }

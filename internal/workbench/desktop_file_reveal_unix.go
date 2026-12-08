@@ -4,7 +4,7 @@ package workbench
 
 import (
 	"context"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +27,7 @@ func revealHostFile(ctx context.Context, path string) error {
 		if exec.CommandContext(ctx, "gio", "open", filepath.Dir(path)).Run() == nil {
 			return nil
 		}
-		return errors.New("无法打开本机文件管理器，请检查桌面环境和文件权限")
+		return usererror.Russian("Не удалось открыть локальный файловый менеджер. Проверьте настольную среду и права доступа.")
 	}
-	return errors.New("无法打开本机文件或文件管理器，请检查默认应用和文件权限")
+	return usererror.Russian("Не удалось открыть локальный файл или файловый менеджер. Проверьте приложение по умолчанию и права доступа.")
 }

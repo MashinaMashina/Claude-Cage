@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type Preferences struct {
@@ -108,7 +109,7 @@ func (s *Server) prepareEnvironment() error {
 	// Project files remain at their original path; only transfers use this root.
 	if path != cage.DefaultEnvironmentDir(s.profile) {
 		if info, e := os.Stat(path); e == nil && !info.IsDir() {
-			return errors.New("环境目录被文件占用，请保留原数据并恢复目录后重试")
+			return usererror.Russian("На месте каталога среды находится файл. Сохраните имеющиеся данные, восстановите каталог и повторите попытку.")
 		} else if e != nil && !os.IsNotExist(e) {
 			return e
 		}
@@ -238,24 +239,24 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 		return c, input.Preferences, err
 	}
 	if input.Keyboard != "mac" && input.Keyboard != "native" {
-		return c, input.Preferences, errors.New("请选择 Mac 或原生 Linux 按键习惯")
+		return c, input.Preferences, usererror.Russian("Выберите клавиатурные сочетания Mac или Linux.")
 	}
 	if input.DebianMirror != "" && !cage.ValidDebianMirror(input.DebianMirror) {
-		return c, input.Preferences, errors.New("Debian 软件源只能选择官方源优先、指定国内镜像优先或固定官方源")
+		return c, input.Preferences, usererror.Russian("Для Debian выберите приоритет официальных источников, приоритет указанного зеркала в Китае или использование только официальных источников.")
 	}
 	p := input.Preferences
 	p.MobileRelay = strings.TrimSuffix(strings.TrimSpace(p.MobileRelay), "/")
 	if p.MobileRelay != "" && (!strings.HasPrefix(p.MobileRelay, "https://") || !mobilelink.ValidRelayOrigin(p.MobileRelay)) {
-		return c, p, errors.New("中继地址须为 HTTPS 地址，只包含主机和可选端口")
+		return c, p, usererror.Russian("Адрес ретранслятора должен быть адресом HTTPS с именем хоста и необязательным портом.")
 	}
 	if len(p.ClaudeTerminalCommand) > 4096 || strings.ContainsAny(p.ClaudeTerminalCommand, "\x00\r\n") {
-		return c, p, errors.New("Claude 终端命令必须为一行，且不超过 4096 字节")
+		return c, p, usererror.Russian("Команда запуска Claude должна состоять из одной строки длиной не более 4096 байт.")
 	}
 	p.ClaudeTerminalCommand = claudeTerminalCommand(p)
 	p.BrowserHomeURL = strings.TrimSpace(browserHomeURL(p))
 	home, e := url.Parse(p.BrowserHomeURL)
 	if e != nil || home == nil || (home.Scheme != "https" && home.Scheme != "http") || home.Hostname() == "" || home.User != nil {
-		return c, p, errors.New("浏览器默认网站必须是完整的 HTTP 或 HTTPS 网址，且不能包含用户名或密码")
+		return c, p, usererror.Russian("Начальная страница должна иметь полный URL HTTP или HTTPS без имени пользователя и пароля.")
 	}
 	if p.Workspace != "" {
 		workspace, err := validateWorkspace(p.Workspace, profile)
@@ -290,12 +291,12 @@ func validateWorkspace(path, profile string) (string, error) {
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", errors.New("项目路径无效")
+		return "", usererror.Russian("Недопустимый путь к проекту.")
 	}
 	abs, err = paths.Resolve(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", errors.New("项目目录不存在或无法访问")
+			return "", usererror.Russian("Каталог проекта отсутствует или недоступен.")
 		}
 		reason := err
 		if pe := (*os.PathError)(nil); errors.As(err, &pe) {
@@ -305,21 +306,21 @@ func validateWorkspace(path, profile string) (string, error) {
 	}
 	st, err := os.Stat(abs)
 	if err != nil || !st.IsDir() {
-		return "", errors.New("请选择一个项目文件夹")
+		return "", usererror.Russian("Выберите папку проекта.")
 	}
 	if realHome, err := paths.Resolve(home); err == nil {
 		home = realHome
 	}
 	if executable, e := os.Executable(); e == nil {
 		if real, e := paths.Resolve(executable); e == nil && cage.StorageContains(abs, real) {
-			return "", errors.New("不能共享正在运行的工作台程序所在目录。请将安装版 Cage 放在项目外，并重启控制服务后选择此项目。")
+			return "", usererror.Russian("Нельзя открыть общий доступ к каталогу, из которого запущено рабочее пространство. Установите Cage вне проекта, перезапустите службу управления и выберите проект снова.")
 		}
 	}
 	if mounts.UnderName(filepath.ToSlash(abs), nil) {
-		return "", errors.New("请选择项目根目录，不要共享 Git 等版本控制元数据目录")
+		return "", usererror.Russian("Выберите корневой каталог проекта. Служебные каталоги Git и других систем контроля версий использовать нельзя.")
 	}
 	if paths.Equal(abs, home) || filepath.Dir(abs) == abs {
-		return "", errors.New("请选择具体项目，不要共享主目录、Cage 配置或包含配置的上级目录")
+		return "", usererror.Russian("Выберите конкретный проект. Домашний каталог, каталог конфигурации Cage и его родительские каталоги использовать нельзя.")
 	}
 	private, err := privateProjectDirectories(profile)
 	if err != nil {
@@ -327,7 +328,7 @@ func validateWorkspace(path, profile string) (string, error) {
 	}
 	for _, dir := range private {
 		if cage.StoragePathsOverlap(abs, dir) {
-			return "", errors.New("Cage 配置、环境存储、迁移备份及其上级目录不能共享给虚拟机")
+			return "", usererror.Russian("Каталоги конфигурации Cage, хранилища среды и резервных копий миграции, а также их родительские каталоги нельзя передать виртуальной машине.")
 		}
 	}
 	if err := validateHostProjectData(abs, profile); err != nil {
@@ -370,7 +371,7 @@ func (l Location) exitLocation() cage.ExitLocation {
 func probeLocationForIP(ctx context.Context, c cage.Config, ip string, options exitpolicy.LookupOptions) (Location, error) {
 	address := net.ParseIP(ip)
 	if address == nil {
-		return Location{}, errors.New("出口地址无效")
+		return Location{}, usererror.Russian("Недопустимый адрес выхода.")
 	}
 	e, err := cage.NewEgress(c)
 	if err != nil {

@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"io"
 	"net/http"
 	"net/url"
@@ -31,7 +31,7 @@ func validateBrowserHome(value string) (string, error) {
 	home := strings.TrimSpace(value)
 	parsed, err := url.Parse(home)
 	if err != nil || len(home) > 8192 || parsed == nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
-		return "", errors.New("新标签页地址必须是完整的 HTTP 或 HTTPS 网址，且不能包含用户名或密码")
+		return "", usererror.Russian("Адрес новой вкладки должен быть полным URL HTTP или HTTPS без имени пользователя и пароля.")
 	}
 	return home, nil
 }
@@ -43,7 +43,7 @@ func (s *Server) saveBrowserHome(w http.ResponseWriter, r *http.Request, value s
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在执行其他操作，请稍后保存", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией. Повторите сохранение позже.", http.StatusConflict)
 		return
 	}
 	defer s.op.Unlock()
@@ -51,7 +51,7 @@ func (s *Server) saveBrowserHome(w http.ResponseWriter, r *http.Request, value s
 	previous, ready, token, closing := s.preferences, s.ready, s.credentials.Token, s.closing
 	s.mu.Unlock()
 	if closing {
-		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
+		russianHTTPError(w, "Сервис завершает работу", http.StatusServiceUnavailable)
 		return
 	}
 	if ready {
@@ -66,7 +66,7 @@ func (s *Server) saveBrowserHome(w http.ResponseWriter, r *http.Request, value s
 		if ready {
 			_ = s.setBrowserHome(r.Context(), token, browserHomeURL(previous))
 		}
-		requestError(w, errors.New("保存浏览器设置失败，请重试"))
+		russianRequestError(w, "Не удалось сохранить настройки браузера. Повторите попытку.")
 		return
 	}
 	s.mu.Lock()
@@ -101,7 +101,7 @@ func (s *Server) browserExtensionUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(data) > browserResponseLimit {
-		http.Error(w, "扩展包响应无效，请重试", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось прочитать ответ с пакетом расширения. Повторите попытку.", http.StatusBadGateway)
 		return
 	}
 	if response.StatusCode != http.StatusOK {

@@ -453,7 +453,7 @@ func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
 		if err != nil || len(raw) > 4096 {
-			http.Error(w, "请求无效", http.StatusBadRequest)
+			russianHTTPError(w, "Некорректный запрос", http.StatusBadRequest)
 			return
 		}
 		raw = bytes.TrimSpace(raw)
@@ -462,7 +462,7 @@ func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 				ID string `json:"id"`
 			}
 			if err := json.Unmarshal(raw, &input); err != nil {
-				http.Error(w, "请求无效", http.StatusBadRequest)
+				russianHTTPError(w, "Некорректный запрос", http.StatusBadRequest)
 				return
 			}
 			if targetID == "" {
@@ -560,7 +560,7 @@ func (s *Server) pairPhone(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
+		russianHTTPError(w, "Сервис завершает работу", http.StatusServiceUnavailable)
 		return
 	}
 	if len(p.slots) >= maxPairedPhones {

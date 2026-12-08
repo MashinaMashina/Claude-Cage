@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // A process holds additional mounts until it exits, including a detached PTY.
@@ -36,7 +36,7 @@ func (s *Server) checkCLIAccountUse(account claudeSelection, changing bool) erro
 	defer s.mu.Unlock()
 	for use := range s.hostCLIUses {
 		if use.profile == nativeCLIProfile(account) && (changing || use.changesAuth) {
-			return errors.New("该账号的 CLI 任务与登录变更不能同时执行，请在当前任务结束后重试")
+			return usererror.Russian("Задачи CLI и изменение данных входа этого аккаунта нельзя выполнять одновременно. Дождитесь завершения текущей задачи.")
 		}
 	}
 	return nil
@@ -346,7 +346,7 @@ func (s *Server) checkCLIHostProject(dir string) error {
 	defer s.mu.Unlock()
 	for use := range s.hostCLIUses {
 		if (use.workspace != "" || use.profile != "") && !slices.Contains(use.folders, dir) && !slices.Contains(use.extra, dir) {
-			return errors.New("多个终端使用不同项目，无法确认此工具的目标目录。请在对应项目中执行。")
+			return usererror.Russian("Терминалы используют разные проекты. Не удалось определить каталог для инструмента. Запустите инструмент в нужном проекте.")
 		}
 	}
 	return nil

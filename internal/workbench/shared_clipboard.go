@@ -21,6 +21,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/clipboardfiles"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/google/uuid"
 )
 
@@ -97,7 +98,7 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 	case "stream":
 		if selection.DesktopID != "" {
 			if !validClaudeID(selection.DesktopID) {
-				return nil, "", errors.New("Desktop 标识无效")
+				return nil, "", usererror.Russian("Недопустимый идентификатор Desktop.")
 			}
 			command += " --desktop " + shellescape.Quote(selection.DesktopID)
 		}
@@ -113,23 +114,23 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 		command += " --import --session " + shellescape.Quote(session)
 		if desktopID != "" {
 			if !validClaudeID(desktopID) {
-				return nil, "", errors.New("Desktop 标识无效")
+				return nil, "", usererror.Russian("Недопустимый идентификатор Desktop.")
 			}
 			command += " --desktop " + shellescape.Quote(desktopID)
 		}
 	case "export":
 		if selection.User != "cage" && selection.User != "cage-browser" {
-			return nil, "", errors.New("剪贴板文件来源无效")
+			return nil, "", usererror.Russian("Недопустимый источник файла в буфере обмена.")
 		}
 		command += " --export-user " + selection.User + " --paths-stdin"
 		if selection.DesktopID != "" {
 			if !validClaudeID(selection.DesktopID) {
-				return nil, "", errors.New("Desktop 标识无效")
+				return nil, "", usererror.Russian("Недопустимый идентификатор Desktop.")
 			}
 			command += " --desktop " + shellescape.Quote(selection.DesktopID)
 		}
 	default:
-		return nil, "", errors.New("剪贴板操作无效")
+		return nil, "", usererror.Russian("Недопустимая операция с буфером обмена.")
 	}
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	if operation == "export" {
@@ -359,32 +360,32 @@ func (s *Server) sharedClipboard(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, desktopID string) {
 	ctx, cancel, releaseSlot, available := s.acquireClipboardSlot(r.Context(), desktopID)
 	if !available {
-		http.Error(w, "剪贴板连接暂不可用", http.StatusConflict)
+		russianHTTPError(w, "Подключение к буферу обмена временно недоступно.", http.StatusConflict)
 		return
 	}
 	defer releaseSlot()
 	// 以当前后端配套的辅助脚本启动连接，保留 stdin/stdout 传输剪贴板数据。
 	cmd, source, err := s.clipboardCommand(ctx, "stream", clipboardFileSelection{DesktopID: desktopID})
 	if err != nil {
-		http.Error(w, "剪贴板客机配置无效", 502)
+		russianHTTPError(w, "Недопустимые настройки буфера обмена гостевой системы.", 502)
 		return
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		http.Error(w, "剪贴板连接失败", 502)
+		russianHTTPError(w, "Не удалось подключиться к буферу обмена.", 502)
 		return
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
-		http.Error(w, "剪贴板连接失败", 502)
+		russianHTTPError(w, "Не удалось подключиться к буферу обмена.", 502)
 		return
 	}
 	stopClipboardGently(cmd, in)
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
-		http.Error(w, "剪贴板连接失败", 502)
+		russianHTTPError(w, "Не удалось подключиться к буферу обмена.", 502)
 		return
 	}
 	defer func() { cancel(); in.Close(); out.Close(); _ = cmd.Wait() }()
@@ -504,19 +505,19 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 		defer release()
 		paths := selection.Paths
 		if len(paths) == 0 {
-			http.Error(w, "剪贴板文件已过期，请重新复制", 404)
+			russianHTTPError(w, "Срок хранения файла в буфере обмена истёк. Скопируйте его снова.", 404)
 			return
 		}
 		// Export with the copying application's permissions. A URI written by
 		// a guest application cannot grant access to root-only files.
 		cmd, _, err := s.clipboardCommand(ctx, "export", selection)
 		if err != nil {
-			http.Error(w, "读取剪贴板文件失败", 502)
+			russianHTTPError(w, "Не удалось прочитать файл из буфера обмена.", 502)
 			return
 		}
 		out, err := cmd.StdoutPipe()
 		if err != nil || cmd.Start() != nil {
-			http.Error(w, "读取剪贴板文件失败", 502)
+			russianHTTPError(w, "Не удалось прочитать файл из буфера обмена.", 502)
 			return
 		}
 		defer out.Close()
@@ -548,13 +549,13 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	cmd, source, err := s.clipboardCommand(ctx, "import", clipboardFileSelection{Session: session, DesktopID: desktopID})
 	if err != nil {
-		http.Error(w, "传递剪贴板文件失败", 502)
+		russianHTTPError(w, "Не удалось передать файл из буфера обмена.", 502)
 		return
 	}
 	cmd.Stdin = prepared.Body
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
-		http.Error(w, "传递剪贴板文件失败", 502)
+		russianHTTPError(w, "Не удалось передать файл из буфера обмена.", 502)
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(out, 65537))
@@ -564,7 +565,7 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 		Paths []string `json:"paths"`
 	}
 	if err != nil || finished != nil || len(data) > 65536 || json.Unmarshal(data, &result) != nil || len(result.Paths) == 0 {
-		http.Error(w, "传递剪贴板文件失败，请核对文件大小和名称", 502)
+		russianHTTPError(w, "Не удалось передать файл из буфера обмена. Проверьте размер и имя файла.", 502)
 		return
 	}
 	jsonReply(w, map[string]string{"files": s.registerClipboardFiles(result.Paths, source, desktopID)})
@@ -596,7 +597,7 @@ func receiveClipboardArchive(response *http.Response, cache clipboardfiles.Cache
 		_, err = io.Copy(io.Discard, response.Body)
 	}
 	if err == nil && response.Trailer.Get("X-Cage-Clipboard-Status") != "ok" {
-		err = errors.New("剪贴板文件传递中断，请重新复制")
+		err = usererror.Russian("Передача файла из буфера обмена прервана. Скопируйте файл снова.")
 	}
 	if err != nil {
 		if selection.ID != "" {
@@ -616,7 +617,7 @@ func ClipboardFilesForConnection(configPath, connectionID, operation string, arg
 	if operation == "cache" && len(args) == 1 {
 		var request clipboardfiles.CacheRequest
 		if json.Unmarshal([]byte(args[0]), &request) != nil {
-			return nil, errors.New("剪贴板缓存请求无效")
+			return nil, usererror.Russian("Недопустимый запрос к кешу буфера обмена.")
 		}
 		return cache.Control(request)
 	}
@@ -628,7 +629,7 @@ func ClipboardFilesForConnection(configPath, connectionID, operation string, arg
 	entry, _ := url.Parse(client.launch.URL)
 	status, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
 	if err != nil || status != http.StatusOK {
-		return nil, errors.New("无法连接剪贴板会话")
+		return nil, usererror.Russian("Не удалось подключиться к сессии буфера обмена.")
 	}
 	if _, err = client.bindConnection(connectionID); err != nil {
 		return nil, err
@@ -650,7 +651,7 @@ func ClipboardFilesForConnection(configPath, connectionID, operation string, arg
 		}
 		code, err := client.call("GET", "/api/settings", nil, &settings)
 		if err != nil || code != http.StatusOK {
-			return nil, errors.New("无法确认文件元数据传递设置")
+			return nil, usererror.Russian("Не удалось проверить настройки передачи метаданных файлов.")
 		}
 		reader, writer := io.Pipe()
 		defer reader.Close()
@@ -659,7 +660,7 @@ func ClipboardFilesForConnection(configPath, connectionID, operation string, arg
 			writer.CloseWithError(writeClipboardArchive(writer, args, transfermeta.Options{AllowUnclean: settings.Allow}))
 		}()
 	} else {
-		return nil, errors.New("剪贴板文件操作无效")
+		return nil, usererror.Russian("Недопустимая операция с файлом в буфере обмена.")
 	}
 	request, err := http.NewRequest(method, path, body)
 	if err != nil {
@@ -669,11 +670,11 @@ func ClipboardFilesForConnection(configPath, connectionID, operation string, arg
 	request.Header.Set("Content-Type", "application/x-tar")
 	response, err := client.client.Do(request)
 	if err != nil {
-		return nil, errors.New("剪贴板文件传递中断，请重新复制")
+		return nil, usererror.Russian("Передача файла из буфера обмена прервана. Скопируйте файл снова.")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("剪贴板文件传递失败，请重新复制")
+		return nil, usererror.Russian("Не удалось передать файл из буфера обмена. Скопируйте файл снова.")
 	}
 	if method == "GET" {
 		selection, err := receiveClipboardArchive(response, cache)

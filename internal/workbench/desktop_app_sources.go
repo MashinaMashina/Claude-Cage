@@ -1,12 +1,12 @@
 package workbench
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -62,11 +62,11 @@ func prepareDesktopAppInstall(t desktopAppTarget, review desktopAppReview) (desk
 				return plan, err
 			}
 			if manifest.Kind != hostbridge.KindGuest || manifest.Contributes == nil {
-				return plan, errors.New("插件未提供已审核的桌面应用")
+				return plan, usererror.Russian("Плагин не предоставляет проверенного настольного приложения.")
 			}
 			idx := slices.IndexFunc(manifest.Contributes.DesktopApps, func(app hostbridge.DesktopApp) bool { return app.ID == review.appID })
 			if idx < 0 {
-				return plan, errors.New("插件未提供已审核的桌面应用")
+				return plan, usererror.Russian("Плагин не предоставляет проверенного настольного приложения.")
 			}
 			t.app = manifest.Contributes.DesktopApps[idx]
 			t.dir = filepath.Join(root, t.plugin)

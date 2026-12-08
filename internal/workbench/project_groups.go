@@ -113,7 +113,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 100 || strings.ContainsAny(input.Name, "\x00\r\n") || len(input.Folders) == 0 || len(input.Folders) > 32 {
-		http.Error(w, "请填写项目名称，并添加 1–32 个文件夹", http.StatusBadRequest)
+		russianHTTPError(w, "Укажите название проекта и добавьте от 1 до 32 папок.", http.StatusBadRequest)
 		return
 	}
 	if !s.lockProjectOperation(r.Context()) {
@@ -125,7 +125,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	ready, closing := s.ready, s.closing
 	s.mu.Unlock()
 	if closing || s.busy() {
-		http.Error(w, "环境尚未就绪或正在处理其他操作，请稍后重试", http.StatusConflict)
+		russianHTTPError(w, "Среда ещё не готова или занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	saved, err := s.readSharedProjects()
@@ -169,11 +169,11 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	// A rename is stored with the saved projects. A temporary client share
 	// lives only while its client is connected and must not be persisted.
 	if renameOnly && slices.ContainsFunc(previous.Folders, isClientMountPath) {
-		http.Error(w, "临时客户端共享请单独管理", http.StatusBadRequest)
+		russianHTTPError(w, "Управляйте временным общим доступом клиента отдельно.", http.StatusBadRequest)
 		return
 	}
 	if !renameOnly && !ready {
-		http.Error(w, "环境尚未就绪或正在处理其他操作，请稍后重试", http.StatusConflict)
+		russianHTTPError(w, "Среда ещё не готова или занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	// Validate every directory before opening any transport, including aliases.
@@ -183,7 +183,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	} else {
 		for _, folder := range input.Folders {
 			if isClientMountPath(folder) {
-				http.Error(w, "临时客户端共享请单独管理", http.StatusBadRequest)
+				russianHTTPError(w, "Управляйте временным общим доступом клиента отдельно.", http.StatusBadRequest)
 				return
 			}
 			path, err := validateWorkspace(folder, s.profile)
@@ -198,13 +198,13 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Workspace != "" {
 		if previous == nil || !slices.Contains(folders, input.Workspace) {
-			http.Error(w, "请保留项目的默认文件夹，以继续使用已有会话历史", http.StatusBadRequest)
+			russianHTTPError(w, "Сохраните папку проекта по умолчанию, чтобы пользоваться существующей историей сессий.", http.StatusBadRequest)
 			return
 		}
 	} else {
 		input.Workspace = folders[0]
 		if slices.ContainsFunc(saved.Groups, func(g projectGroup) bool { return g.Workspace == input.Workspace }) {
-			http.Error(w, "默认文件夹已属于现有项目，请选择编辑该项目", http.StatusBadRequest)
+			russianHTTPError(w, "Папка по умолчанию уже входит в другой проект. Откройте этот проект для редактирования.", http.StatusBadRequest)
 			return
 		}
 	}
@@ -234,7 +234,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 		affected = previous.Folders
 	}
 	if err := s.checkProjectFoldersIdle(r.Context(), affected, true); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeAppError(w, err, http.StatusConflict)
 		return
 	}
 	if !renameOnly {

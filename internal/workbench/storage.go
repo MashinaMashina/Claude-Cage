@@ -111,7 +111,7 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.launchRequest(w, r, "storage-recovery", func() error {
-		s.setMessage("正在恢复环境存储并检查数据位置…")
+		s.setMessage("Восстановление хранилища среды и проверка расположения данных…")
 		if err := cage.RecoverStorage(s.operationContext(), s.profile, nil); err != nil {
 			return s.failStorageRecovery(err)
 		}
@@ -124,7 +124,7 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 		s.mu.Lock()
 		s.storageRecoveryError = ""
 		s.mu.Unlock()
-		s.setMessage("环境存储已恢复，可以启动环境")
+		s.setMessage("Хранилище восстановлено. Можно запустить среду.")
 		return nil
 	})
 }
@@ -211,7 +211,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		s.setMessage("正在检查环境存储…")
+		s.setMessage("Проверка хранилища среды…")
 		var runtime cage.StorageRuntime
 		_, err = cage.MoveStorageWithRuntime(s.operationContext(), s.profile, input.Directory, current, runtime, func(copied, total int64) {
 			s.setMessage(fmt.Sprintf("正在迁移环境数据 · %.1f / %.1f GiB", float64(copied)/(1<<30), float64(total)/(1<<30)))

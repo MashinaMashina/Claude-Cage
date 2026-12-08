@@ -57,10 +57,19 @@ export function operationName(path = "", method = "GET") {
   return "连接 Cage 工作台";
 }
 
-export function httpErrorMessage(path, status, text = "", contentType = "", method = "GET", localize = formatMessage) {
+export function httpErrorMessage(path, status, text = "", contentType = "", method = "GET", localize = formatMessage, language = "") {
   // Proxy HTML pages, stack traces and untranslated runtime errors are not UI
   // explanations. Preserve short Chinese messages supplied by Cage itself.
   const message = text.trim();
+  if (language === "ru" && contentType.startsWith("text/plain") && message && message.length <= 2000) {
+    return message;
+  }
+  if (contentType.startsWith("text/plain") && (
+    message === "Не удалось прочитать состояние сессии. История чата сохранена." ||
+    /^Не удалось подготовить терминал или запустить официальный Claude CLI\. Проверьте права на каталог, синхронизируйте компоненты среды и повторите попытку\.(?: \(код выхода \d+\))?$/.test(message)
+  )) {
+    return message;
+  }
   if (status === 409 && /\/cli\/sessions\/[^/]+\/continue$/.test(path) && contentType.startsWith("text/plain")) {
     if (message === "terminal_conflict") return localize("原终端正在处理其他任务或会话已变化，请检查原终端。");
     if (message === "terminal_unavailable") return localize("无法在原终端恢复，请检查终端状态。");

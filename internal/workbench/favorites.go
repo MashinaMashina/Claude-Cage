@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
-	"errors"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"net/http"
 	"net/url"
 	"os"
@@ -50,10 +50,10 @@ func (c *favoriteStore) read() (Favorites, error) {
 		return f, nil
 	}
 	if err != nil {
-		return f, errors.New("无法读取收藏，请检查配置目录权限")
+		return f, usererror.Russian("Не удалось прочитать закладки. Проверьте права доступа к каталогу конфигурации.")
 	}
 	if json.Unmarshal(b, &f) != nil {
-		return f, errors.New("收藏文件无法读取，请保留文件并修复后重试")
+		return f, usererror.Russian("Не удалось прочитать файл закладок. Сохраните файл, исправьте проблему и повторите попытку.")
 	}
 	if f.Items == nil {
 		f.Items = []Favorite{}
@@ -88,7 +88,7 @@ func (s *Server) serveFavorites(w http.ResponseWriter, r *http.Request) {
 		if !s.mobileAuthorized(r.Context()) || !s.phones.pairedRequestLocked(r) {
 			s.phones.mu.Unlock()
 			s.account.mu.Unlock()
-			http.Error(w, "请用电脑的配对码或二维码连接后打开收藏夹。", http.StatusForbidden)
+			russianHTTPError(w, "Перед открытием закладок подключитесь с помощью кода сопряжения или QR-кода на компьютере.", http.StatusForbidden)
 			return
 		}
 		f, err = s.favorites().change(change)
@@ -120,7 +120,7 @@ func (c *favoriteStore) change(input *favoriteChange) (Favorites, error) {
 	switch input.Action {
 	case "save", "save_folder":
 		if input.Title == "" || len(input.Title) > 1000 {
-			return f, errors.New("请输入名称；名称过长时请缩短后重试")
+			return f, usererror.Russian("Введите имя. Если оно превышает допустимую длину, сократите его.")
 		}
 		if input.Action == "save_folder" {
 			if input.ID == "" {
@@ -128,16 +128,16 @@ func (c *favoriteStore) change(input *favoriteChange) (Favorites, error) {
 			} else if folderIndex >= 0 {
 				f.Folders[folderIndex].Title = input.Title
 			} else {
-				return f, errors.New("收藏夹已不存在，请重新打开收藏夹")
+				return f, usererror.Russian("Папка закладок больше не существует. Откройте закладки снова.")
 			}
 			break
 		}
 		u, parseErr := url.Parse(input.URL)
 		if parseErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || len(input.URL) > 16384 {
-			return f, errors.New("收藏地址须为不含用户名和密码的 HTTP(S) 网址")
+			return f, usererror.Russian("Адрес закладки должен быть URL HTTP или HTTPS без имени пользователя и пароля.")
 		}
 		if input.FolderID != "" && !slices.ContainsFunc(f.Folders, func(folder FavoriteFolder) bool { return folder.ID == input.FolderID }) {
-			return f, errors.New("所选收藏夹已不存在，请重新选择")
+			return f, usererror.Russian("Выбранная папка закладок больше не существует. Выберите папку снова.")
 		}
 		if input.ID == "" {
 			// Repeated clicks on a page's star update its existing favorite.
@@ -148,7 +148,7 @@ func (c *favoriteStore) change(input *favoriteChange) (Favorites, error) {
 				input.ID = randomToken()[:24]
 			}
 		} else if itemIndex < 0 {
-			return f, errors.New("收藏已不存在，请重新打开收藏夹")
+			return f, usererror.Russian("Закладка больше не существует. Откройте закладки снова.")
 		}
 		item := Favorite{ID: input.ID, Title: input.Title, URL: input.URL, FolderID: input.FolderID}
 		if itemIndex < 0 {
@@ -170,10 +170,10 @@ func (c *favoriteStore) change(input *favoriteChange) (Favorites, error) {
 			}
 		}
 	default:
-		return f, errors.New("未知收藏操作")
+		return f, usererror.Russian("Неизвестная операция с закладками.")
 	}
 	if err := writePrivate(c.file, f); err != nil {
-		return f, errors.New("收藏未能保存，请检查磁盘空间和权限后重试")
+		return f, usererror.Russian("Не удалось сохранить закладки. Проверьте свободное место и права доступа, затем повторите попытку.")
 	}
 	return f, nil
 }

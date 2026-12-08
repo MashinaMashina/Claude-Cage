@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const (
@@ -18,8 +19,8 @@ const (
 )
 
 var (
-	errApprovalNotFound         = errors.New("该授权请求已结束或不存在")
-	errApprovalAlwaysNotAllowed = errors.New("此操作不支持始终允许")
+	errApprovalNotFound         = usererror.Russian("Запрос разрешения завершён или не существует.")
+	errApprovalAlwaysNotAllowed = usererror.Russian("Для этого действия нельзя выдать постоянное разрешение.")
 )
 
 // uiApprovalRequest carries structured metadata for a pending host command or
@@ -313,7 +314,7 @@ func (s *Server) approvalFromWindow(r *http.Request) bool {
 
 func (s *Server) hostApprovalEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.approvalFromWindow(r) {
-		http.Error(w, "授权弹窗仅发送到本机 Cage 窗口", http.StatusForbidden)
+		russianHTTPError(w, "Окно подтверждения открывается только в локальном Cage.", http.StatusForbidden)
 		return
 	}
 	controller := http.NewResponseController(w)
@@ -378,7 +379,7 @@ func (s *Server) hostApprovalEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) hostApprovalRespond(w http.ResponseWriter, r *http.Request) {
 	if !s.approvalFromWindow(r) {
-		http.Error(w, "请在本机 Cage 窗口处理授权请求", http.StatusForbidden)
+		russianHTTPError(w, "Обработайте запрос разрешения в локальном окне Cage.", http.StatusForbidden)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -387,7 +388,7 @@ func (s *Server) hostApprovalRespond(w http.ResponseWriter, r *http.Request) {
 		id = strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/client/approvals/"))
 	}
 	if id == "" || strings.Contains(id, "/") {
-		http.Error(w, "授权请求标识无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый идентификатор запроса разрешения.", http.StatusBadRequest)
 		return
 	}
 	var body struct {
@@ -398,15 +399,15 @@ func (s *Server) hostApprovalRespond(w http.ResponseWriter, r *http.Request) {
 	}
 	scope, ok := parseApprovalScope(strings.TrimSpace(body.Scope))
 	if !ok {
-		http.Error(w, "授权选项无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый вариант разрешения.", http.StatusBadRequest)
 		return
 	}
 	if err := s.uiApprovals.respond(id, scope); err != nil {
 		switch {
 		case errors.Is(err, errApprovalNotFound):
-			http.Error(w, err.Error(), http.StatusNotFound)
+			writeAppError(w, err, http.StatusNotFound)
 		case errors.Is(err, errApprovalAlwaysNotAllowed):
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAppError(w, err, http.StatusBadRequest)
 		default:
 			requestError(w, err)
 		}

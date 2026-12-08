@@ -18,6 +18,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 )
 
@@ -55,14 +56,14 @@ func ShareNativeCloudProject(configPath, connection, path string, readonly bool)
 	entry, _ := url.Parse(client.launch.URL)
 	code, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
 	if err != nil || code != http.StatusOK {
-		return result, errors.New("无法连接本机 Cage")
+		return result, usererror.Russian("Не удалось подключиться к локальному Cage.")
 	}
 	current, err := client.bindConnection(connection)
 	if err != nil {
 		return result, err
 	}
 	if current.Mode != "remote" {
-		return result, errors.New("请先选择远程 Cage")
+		return result, usererror.Russian("Сначала выберите удалённый Cage.")
 	}
 	client.client.Timeout = 35 * time.Second
 	body, err := json.Marshal(clientShareRequest{Token: client.record.Token, Path: path, Readonly: &readonly})
@@ -77,7 +78,7 @@ func ShareNativeCloudProject(configPath, connection, path string, readonly bool)
 	req.Header.Set("Content-Type", "application/json")
 	response, err := client.client.Do(req)
 	if err != nil {
-		return result, errors.New("共享本机项目失败，请核对连接")
+		return result, usererror.Russian("Не удалось открыть общий доступ к локальному проекту. Проверьте подключение.")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -85,7 +86,7 @@ func ShareNativeCloudProject(configPath, connection, path string, readonly bool)
 		return result, errors.New("无法共享本机项目：" + strings.TrimSpace(string(data)))
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&result); err != nil {
-		return result, errors.New("本机 Cage 返回了无效的共享结果，请重新查看共享列表")
+		return result, usererror.Russian("Локальный Cage вернул недопустимый результат общего доступа. Обновите список общих проектов.")
 	}
 	return result, nil
 }
@@ -125,11 +126,11 @@ func (s *Server) clientProjectShareRequest(w http.ResponseWriter, r *http.Reques
 	g := s.remote
 	session, err := g.clientShareSession(r.Header.Get(connectionHeader))
 	if err != nil {
-		http.Error(w, "工作环境已切换，请重新选择项目", http.StatusConflict)
+		russianHTTPError(w, "Рабочая среда изменилась. Выберите проект снова.", http.StatusConflict)
 		return
 	}
 	if !session.Manifest.Capabilities["client_project_share"] {
-		http.Error(w, "此云端 Cage 尚不支持共享本机项目", http.StatusConflict)
+		russianHTTPError(w, "Этот облачный экземпляр Cage пока не поддерживает общий доступ к локальным проектам.", http.StatusConflict)
 		return
 	}
 	switch {
@@ -150,11 +151,11 @@ func (s *Server) clientProjectShareRequest(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !equalSecret(in.Token, s.token) {
-			http.Error(w, "请使用本机 Cage 的文件夹选择器授权", http.StatusForbidden)
+			russianHTTPError(w, "Воспользуйтесь окном выбора папки в локальном Cage, чтобы предоставить доступ.", http.StatusForbidden)
 			return
 		}
 		if in.Readonly == nil {
-			http.Error(w, "请选择共享权限", http.StatusBadRequest)
+			russianHTTPError(w, "Выберите права общего доступа.", http.StatusBadRequest)
 			return
 		}
 		item, err := s.createClientProjectShare(r.Context(), session, in.Path, *in.Readonly)
@@ -182,7 +183,7 @@ func (s *Server) clientProjectShareRequest(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) clientProjectRoot(path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return "", errors.New("请选择本机项目的绝对路径")
+		return "", usererror.Russian("Выберите абсолютный путь к локальному проекту.")
 	}
 	profile := s.profile
 	if s.desktopEntry {
@@ -195,7 +196,7 @@ func (s *Server) clientProjectRoot(path string) (string, error) {
 	var private []string
 	if runtime.GOOS == "windows" {
 		if strings.HasPrefix(root, `\\`) {
-			return "", errors.New("请选择本机磁盘上的项目目录")
+			return "", usererror.Russian("Выберите каталог проекта на локальном диске.")
 		}
 		for _, key := range []string{"SystemRoot", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"} {
 			if p := os.Getenv(key); p != "" {
@@ -207,11 +208,11 @@ func (s *Server) clientProjectRoot(path string) (string, error) {
 	}
 	for _, p := range private {
 		if cage.StoragePathsOverlap(root, p) {
-			return "", errors.New("系统目录不能共享")
+			return "", usererror.Russian("Системный каталог нельзя открыть для общего доступа.")
 		}
 		real, err := paths.Resolve(p)
 		if err == nil && cage.StoragePathsOverlap(root, real) {
-			return "", errors.New("系统目录不能共享")
+			return "", usererror.Russian("Системный каталог нельзя открыть для общего доступа.")
 		}
 	}
 	return root, nil
@@ -223,17 +224,17 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 	// Keep a directory handle until the restricted service has pinned it too.
 	picked, err := os.OpenRoot(path)
 	if err != nil {
-		return empty, errors.New("本机项目目录无法访问")
+		return empty, usererror.Russian("Каталог локального проекта недоступен.")
 	}
 	defer picked.Close()
 	dir, err := picked.Open(".")
 	if err != nil {
-		return empty, errors.New("无法核对本机目录身份")
+		return empty, usererror.Russian("Не удалось проверить идентичность локального каталога.")
 	}
 	defer dir.Close()
 	identity, err := dir.Stat()
 	if err != nil || !identity.IsDir() {
-		return empty, errors.New("本机项目目录无法访问")
+		return empty, usererror.Russian("Каталог локального проекта недоступен.")
 	}
 	root, err := s.clientProjectRoot(path)
 	if err != nil {
@@ -245,7 +246,7 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 	}
 	if !files.MatchesRoot(identity) {
 		files.Close()
-		return empty, errors.New("所选目录已变化，请重新选择")
+		return empty, usererror.Russian("Выбранный каталог изменился. Выберите его снова.")
 	}
 	ctx, cancel := context.WithCancel(session.Context)
 	id := randomToken()[:32]
@@ -264,20 +265,20 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 			g.mu.Unlock()
 			cancel()
 			files.Close()
-			return empty, errors.New("此目录与已有共享重叠，请先停止原共享再授予读写权限")
+			return empty, usererror.Russian("Этот каталог пересекается с существующим общим каталогом. Закройте прежний общий доступ перед выдачей прав чтения и записи.")
 		}
 		if active.session == session && paths.Equal(active.Path, root) {
 			g.mu.Unlock()
 			cancel()
 			files.Close()
-			return empty, errors.New("此目录正在共享，请先停止原共享再调整权限")
+			return empty, usererror.Russian("Каталог уже открыт для общего доступа. Закройте доступ перед изменением разрешений.")
 		}
 	}
 	if len(g.clientShares) >= 16 {
 		g.mu.Unlock()
 		cancel()
 		files.Close()
-		return empty, errors.New("同时共享的项目已达上限")
+		return empty, usererror.Russian("Достигнут предел проектов, открытых для общего доступа одновременно.")
 	}
 	if g.clientShares == nil {
 		g.clientShares = make(map[string]*clientProjectGrant)
@@ -324,7 +325,7 @@ func (s *Server) createClientProjectShare(request context.Context, session *remo
 	failed := func() (ClientProjectShare, error) {
 		cancel()
 		<-entry.done
-		return empty, errors.New("云端未确认项目挂载，请检查 Cage 是否已解锁、环境是否已启动")
+		return empty, usererror.Russian("Облачная среда не подтвердила подключение проекта. Убедитесь, что Cage разблокирован и среда запущена.")
 	}
 	select {
 	case <-upgraded:

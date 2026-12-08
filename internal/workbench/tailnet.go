@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -30,24 +31,24 @@ func normalizeTailnetControlURL(raw string) (string, error) {
 		return "", nil
 	}
 	if len(raw) > 256 {
-		return "", errors.New("控制服务器地址过长")
+		return "", usererror.Russian("Адрес управляющего сервера слишком длинный.")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("控制服务器地址须为有效的 HTTPS 地址，例如 https://headscale.example.com")
+		return "", usererror.Russian("Укажите действительный HTTPS-адрес управляющего сервера, например https://headscale.example.com.")
 	}
 	if u.Path != "" && u.Path != "/" {
-		return "", errors.New("控制服务器地址只需填写协议、域名和端口，不要包含路径")
+		return "", usererror.Russian("В адресе управляющего сервера укажите протокол, домен и порт, без пути.")
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if host == "" || strings.ContainsAny(host, " \t\r\n") {
-		return "", errors.New("控制服务器地址缺少有效主机名")
+		return "", usererror.Russian("В адресе управляющего сервера отсутствует действительное имя хоста.")
 	}
 	port := u.Port()
 	if port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return "", errors.New("控制服务器端口须在 1–65535 之间")
+			return "", usererror.Russian("Порт управляющего сервера должен быть от 1 до 65535.")
 		}
 		if n == 443 {
 			port = ""
@@ -176,7 +177,7 @@ func (s *Server) tailnet(w http.ResponseWriter, r *http.Request) {
 	if action == "control-server" {
 		normalized, err := normalizeTailnetControlURL(input.ControlURL)
 		if err != nil {
-			http.Error(w, err.Error(), 400)
+			writeAppError(w, err, 400)
 			return
 		}
 		if err := saveTailnetConfig(s.profile, tailnetConfig{ControlURL: normalized}); err != nil {

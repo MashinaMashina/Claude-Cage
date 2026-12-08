@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/keepawake"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed agent_activity.py
@@ -60,7 +61,7 @@ func (s *Server) loadAgentAwake() error {
 	}
 	var prefs awakePreferences
 	if json.Unmarshal(data, &prefs) != nil || !validPairedMode(prefs.PairedMode) {
-		return errors.New("无法读取 Agent 防休眠设置")
+		return usererror.Russian("Не удалось прочитать настройки защиты агента от перехода в спящий режим.")
 	}
 	a := &s.agentAwake
 	a.mu.Lock()
@@ -138,7 +139,7 @@ func (s *Server) agentAwakeSettings(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	if r.Method == http.MethodPost {
 		if !supported || !s.hasTrustedView(r) {
-			http.Error(w, "请在本机 Mac 工作台设置 Agent 防休眠", http.StatusForbidden)
+			russianHTTPError(w, "Настройте защиту агента от перехода в спящий режим в локальном Cage на Mac.", http.StatusForbidden)
 			return
 		}
 		var input struct {
@@ -149,7 +150,7 @@ func (s *Server) agentAwakeSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if input.Enabled == nil || !validPairedMode(input.PairedMode) {
-			http.Error(w, "请选择 Agent 防休眠和手机配对策略", http.StatusBadRequest)
+			russianHTTPError(w, "Выберите настройки спящего режима для агента и правила сопряжения с телефоном.", http.StatusBadRequest)
 			return
 		}
 		prefs := awakePreferences{*input.Enabled, input.PairedMode}

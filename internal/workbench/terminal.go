@@ -24,11 +24,11 @@ func (s *Server) newTerminal(w http.ResponseWriter, r *http.Request) {
 	session, err := s.createTerminal(input)
 	switch {
 	case errors.Is(err, errTerminalsClosed):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		writeAppError(w, err, http.StatusServiceUnavailable)
 	case errors.Is(err, errTerminalBusy), errors.Is(err, errTerminalNotReady), errors.Is(err, errTerminalLimit):
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeAppError(w, err, http.StatusConflict)
 	case errors.Is(err, errTerminalStart):
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeAppError(w, err, http.StatusInternalServerError)
 	case err != nil:
 		requestError(w, err)
 	default:
@@ -65,7 +65,7 @@ func (s *Server) terminalStream(w http.ResponseWriter, r *http.Request) {
 	if modern && query.Has("after") {
 		position, err := strconv.ParseUint(query.Get("after"), 10, 64)
 		if err != nil {
-			http.Error(w, "无效的终端回放位置", http.StatusBadRequest)
+			russianHTTPError(w, "Недопустимая позиция воспроизведения терминала.", http.StatusBadRequest)
 			return
 		}
 		cursor = &terminalViewCursor{position, query.Get("generation"), query.Get("lease")}

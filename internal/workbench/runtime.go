@@ -134,7 +134,7 @@ func (s *Server) attach() error {
 			return err
 		}
 		if !state.Running {
-			return errors.New("环境尚未启动")
+			return usererror.Russian("Среда ещё не запущена.")
 		}
 		if !state.Ready {
 			s.mu.Lock()
@@ -146,12 +146,12 @@ func (s *Server) attach() error {
 				return failure
 			}
 			if !state.ResourcesVerified {
-				return errors.New("容器资源限制尚未通过核验，请检查服务器资源配置")
+				return usererror.Russian("Проверка ограничений ресурсов контейнера не пройдена. Проверьте настройки ресурсов сервера.")
 			}
-			return errors.New("容器网络与文件连接尚未就绪，请重试启动")
+			return usererror.Russian("Сетевое и файловое подключения контейнера не готовы. Повторите запуск.")
 		}
 	} else if !s.vmRunning() {
-		return errors.New("环境尚未启动")
+		return usererror.Russian("Среда ещё не запущена.")
 	}
 	s.mu.Lock()
 	reuseLogin := s.preferences.ReuseClaudeLogin
@@ -444,7 +444,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	}
 	pending, err := guestos.LoadInstallation(s.profile)
 	if err != nil || (pending != nil && !hostimage.IsLinux(pending.System)) {
-		return errors.New("请从首次安装入口继续原生客户机安装")
+		return usererror.Russian("Продолжите установку гостевой системы через экран первичной установки.")
 	}
 	linuxSystem, err := s.installedLinuxSystem()
 	if err != nil {
@@ -453,7 +453,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	if pending != nil {
 		prepared, err := hostimage.Load(filepath.Join(s.profile, "state", "guest-media"))
 		if err != nil || pending.Media == "" || prepared != pending.Source {
-			return errors.New("请从首次安装入口完成本机系统材料准备")
+			return usererror.Russian("Завершите подготовку файлов локальной системы через экран первичной установки.")
 		}
 	}
 	if _, err := validateWorkspace(s.environmentDir(), s.profile); err != nil {
@@ -499,7 +499,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return e
 		}
 		if p.Selected == "" || p.Endpoint() != cfg.ProxyURL || p.Revision != cfg.ProxyRevision {
-			return errors.New("内置代理配置未应用，请重新选择节点")
+			return usererror.Russian("Конфигурация встроенного прокси не применена. Выберите узел снова.")
 		}
 		name, e := physicalProxyInterface(s.operationContext())
 		if e != nil {
@@ -539,7 +539,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 					return s.checkNetworkIfWanted()
 				}
 			}
-			s.setMessage("正在重启环境以加载 VM 外网络门槛…")
+			s.setMessage("Перезапуск среды для применения сетевого шлюза за пределами виртуальной машины…")
 			if err := s.stopEnvironment(); err != nil {
 				return err
 			}
@@ -549,7 +549,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	preferences := s.preferences
 	auto := preferences.AutoTimezone || preferences.AutoLanguage
 	s.mu.Unlock()
-	s.setMessage("正在验证代理出口…")
+	s.setMessage("Проверка внешнего IP прокси…")
 	ctx := s.operationContext()
 	observed, err := s.locationProbeGate(ctx)
 	if err != nil {
@@ -583,7 +583,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		}
 		if updated != cfg {
 			// Changing a live hostagent's profile is forbidden. Stop before replacing it.
-			s.setMessage("正在应用出口所在地的时区与语言建议…")
+			s.setMessage("Применение настроек часового пояса и языка для региона внешнего IP…")
 			if err = s.stopEnvironment(); err != nil {
 				return err
 			}
@@ -593,10 +593,10 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			}
 		}
 	} else if probeErr != nil {
-		s.setMessage("代理出口无法通过检查，正在启动离线环境…")
+		s.setMessage("Прокси не прошёл проверку. Среда запускается без интернета…")
 	}
 	if !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
-		s.setMessage("首次准备 Linux 环境与开发工具，可能需要数分钟…")
+		s.setMessage("Первичная настройка Linux и инструментов разработки. Это может занять несколько минут…")
 		job := s.jobs.execution()
 		job.setSetupProgress(&SetupProgress{Phase: "image", System: linuxSystem, Label: "正在准备 " + guestProgressName(linuxSystem) + " 镜像"})
 		if err = s.runCage("setup"); err != nil {
@@ -605,7 +605,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		job.setSetupProgress(&SetupProgress{Phase: "services", Label: "正在启动本机环境"})
 		defer job.setSetupProgress(nil)
 	}
-	s.setMessage("正在启动本机环境与共享文件…")
+	s.setMessage("Запуск локальной среды и подключение общих файлов…")
 	boot := []string{"vm-start"}
 	if rebuild {
 		boot = append(boot, "--reset")
@@ -622,7 +622,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		}
 		time.Sleep(time.Second)
 	}
-	return errors.New("环境已启动，但浏览器连接尚未就绪。请重试连接或查看操作详情。")
+	return usererror.Russian("Среда запущена, но подключение к браузеру ещё не готово. Подключитесь снова или откройте сведения об операции.")
 }
 func (s *Server) stopEnvironment() (returned error) {
 	s.desktopStatus.invalidate()
@@ -633,7 +633,7 @@ func (s *Server) stopEnvironment() (returned error) {
 			returned = managedproxy.Stop(s.profile)
 		}
 	}()
-	s.setMessage("正在停止 Cage 环境…")
+	s.setMessage("Остановка среды Cage…")
 	if (explicitStop || s.jobs.snapshot().Kind == "storage") && cage.InstanceJobID(filepath.Join(s.profile, "state"), "base-building") != "" {
 		if err := s.runCage("stop", "--keep-proxy", "base-building"); err != nil {
 			return err
@@ -754,7 +754,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	changed := old != v.Config || oldPrefs.AutoTimezone != v.Preferences.AutoTimezone || oldPrefs.AutoLanguage != v.Preferences.AutoLanguage
 	var pendingStaticDraftErr error
 	if changed && validate && old.RequireManagedProxy(s.profile) == nil {
-		s.setMessage("正在验证新出口，现有环境保持运行…")
+		s.setMessage("Проверка нового внешнего IP. Среда продолжает работать…")
 		ctx := s.operationContext()
 		loc, observed, e := s.probeCandidateLocation(ctx, old, v.Config, v.Preferences)
 		if observed != nil {
@@ -800,7 +800,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			observed := loc.exitLocation()
 			if result, message := v.Config.ExitPolicy.Evaluate(loc.IP, &observed); result != cage.CheckPassed {
 				if result == cage.CheckUnknown && e != nil && !v.Preferences.AutoTimezone && !v.Preferences.AutoLanguage {
-					return errors.New("时区和语言已选择手动设置，但所有出口仍须确认国家或地区。请重试位置检测或切换节点；静态 IP 和不限地区不能跳过大陆出口检查，原配置保持不变")
+					return usererror.Russian("Часовой пояс и язык заданы вручную, но страну или регион внешнего IP всё равно нужно подтвердить. Повторите проверку местоположения или смените узел. Правило проверки выхода из материкового Китая также действует для статического IP и режима без ограничения региона. Исходная конфигурация сохранена.")
 				}
 				return errors.New(message)
 			}
@@ -828,7 +828,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	}
 	// A project is a live directory grant in the same VM, never a lifecycle change.
 	if v.Preferences.Workspace != "" && s.vmRunning() {
-		s.setMessage("正在连接项目文件夹…")
+		s.setMessage("Подключение папки проекта…")
 		if _, err = s.connectProject(v.Preferences.Workspace, true); err != nil {
 			return err
 		}
@@ -878,7 +878,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 		}
 	}
 	if changed && wasReady {
-		s.setMessage("正在重新连接客机…")
+		s.setMessage("Повторное подключение к гостевой системе…")
 		if err = s.startEnvironment(false); err != nil {
 			var network networkCheckError
 			if errors.As(err, &network) {

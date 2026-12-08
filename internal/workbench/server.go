@@ -780,7 +780,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, limits ...int64) bo
 	}
 	var extra any
 	if d.Decode(&extra) != io.EOF {
-		http.Error(w, "请求格式无效：请求体只能包含一个 JSON 值", 400)
+		russianHTTPError(w, "Неверный формат запроса: тело должно содержать ровно одно значение JSON.", 400)
 		return false
 	}
 	return true
@@ -847,7 +847,7 @@ func jsonReply(w http.ResponseWriter, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		diagnostics.Log("error", "api", "encode reply: "+err.Error())
-		http.Error(w, "响应编码失败", http.StatusInternalServerError)
+		russianHTTPError(w, "Не удалось закодировать ответ сервера.", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -855,8 +855,26 @@ func jsonReply(w http.ResponseWriter, v any) {
 }
 func requestError(w http.ResponseWriter, err error) {
 	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err)))
-	http.Error(w, err.Error(), http.StatusBadRequest)
+	writeAppError(w, err, http.StatusBadRequest)
 }
+
+func writeAppError(w http.ResponseWriter, err error, status int) {
+	if message, ok := usererror.RussianMessage(err); ok {
+		russianHTTPError(w, message, status)
+		return
+	}
+	http.Error(w, err.Error(), status)
+}
+
+func russianHTTPError(w http.ResponseWriter, message string, status int) {
+	w.Header().Set("Content-Language", "ru")
+	http.Error(w, message, status)
+}
+
+func russianRequestError(w http.ResponseWriter, message string) {
+	requestError(w, usererror.Russian(message))
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if requestInitiator(r) == jobInitiatorSetup {
 		s.touchDesktopOnboarding()
@@ -1101,7 +1119,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	if requestInitiator(r) == jobInitiatorAgent && s.desktopOnboardingActive() {
 		w.Header().Set("X-Cage-Recovery", agentInitializationRecovery)
-		http.Error(w, "桌面端正在进行首次引导，请先在 Cage 窗口完成引导；如需由 Agent 继续，请先调用 initialization.set 并传入 {\"action\":\"release\"}", http.StatusConflict)
+		russianHTTPError(w, "В приложении идёт начальная настройка. Завершите её в окне Cage. Чтобы передать настройку агенту, сначала вызовите initialization.set с параметром {\"action\":\"release\"}.", http.StatusConflict)
 		return
 	}
 	var request struct {
@@ -1118,11 +1136,11 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	rebuild := request.ResetDiskToken != ""
 	if rebuild {
 		if !s.hasTrustedView(r) || requestConnection(r) != "local" || !equalSecret(request.ResetDiskToken, hostCLIProof(s.token)) {
-			http.Error(w, "请从本机 Cage 终端命令确认重建虚拟磁盘", http.StatusForbidden)
+			russianHTTPError(w, "Подтвердите пересоздание виртуального диска командой Cage в локальном терминале.", http.StatusForbidden)
 			return
 		}
 		if containerenv.Configured(s.profile) || request.SetAsideAbandoned || input.System != "" || input.GuestProfile != nil {
-			http.Error(w, "只支持重建现有本机虚拟机", http.StatusConflict)
+			russianHTTPError(w, "Можно пересоздать только существующую локальную виртуальную машину.", http.StatusConflict)
 			return
 		}
 	}
@@ -1155,7 +1173,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	if pending != nil {
 		if rebuild {
-			http.Error(w, "请先完成现有安装，再重建本机虚拟机", http.StatusConflict)
+			russianHTTPError(w, "Завершите текущую установку перед пересозданием локальной виртуальной машины.", http.StatusConflict)
 			return
 		}
 		input.System = pending.System
@@ -1190,7 +1208,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			stateDir := filepath.Join(s.profile, "state")
 			marker, err := os.Stat(filepath.Join(stateDir, ".agent-vm-base-version"))
 			if err != nil || !marker.Mode().IsRegular() || !limaInstanceReady(filepath.Join(stateDir, "lima", vmname.Template)) {
-				return errors.New("基础虚拟机尚未准备好，请先运行 cage setup")
+				return usererror.Russian("Базовая виртуальная машина ещё не готова. Сначала выполните cage setup.")
 			}
 			if err := s.stopEnvironment(); err != nil {
 				return err
@@ -1212,15 +1230,15 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 // confirmed that the old environment is moved aside.
 func (s *Server) startAfterSettingAside(w http.ResponseWriter, r *http.Request, input guestInstallRequest) {
 	if !s.hasTrustedView(r) || requestInitiator(r) == jobInitiatorAgent || !s.localVMStorage() {
-		http.Error(w, "请在本机 Cage 窗口确认保留旧 Ubuntu 环境并新建 Debian", http.StatusForbidden)
+		russianHTTPError(w, "Подтвердите в локальном окне Cage, что хотите сохранить прежнюю среду Ubuntu и создать среду Debian.", http.StatusForbidden)
 		return
 	}
 	if input.System != "" && input.System != guestos.Debian13 {
-		http.Error(w, "新环境只提供 Debian 13", http.StatusConflict)
+		russianHTTPError(w, "Для новой среды доступен только Debian 13.", http.StatusConflict)
 		return
 	}
 	if s.abandonedEnvironmentSystem() == "" {
-		http.Error(w, "没有需要保留的旧 Ubuntu 环境", http.StatusConflict)
+		russianHTTPError(w, "Нет прежней среды Ubuntu для сохранения.", http.StatusConflict)
 		return
 	}
 	s.launchRequest(w, r, "start", func() error {

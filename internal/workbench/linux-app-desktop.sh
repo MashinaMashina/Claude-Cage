@@ -24,7 +24,7 @@ if [[ $action == stop ]]; then
 fi
 [[ $action == start ]] || exit 2
 if systemctl is-active --quiet "$unit.service"; then exit 0; fi
-test -s "$record" || { echo '应用尚未安装' >&2; exit 1; }
+test -s "$record" || { echo 'Приложение ещё не установлено' >&2; exit 1; }
 # The record is root's. A program outside the installed release, or one that
 # is missing, stops here instead of running something else.
 python3 -I - "$record" <<'CHECK'
@@ -32,9 +32,9 @@ import json, os, sys
 record = json.load(open(sys.argv[1]))
 program = record["command"][0]
 if not (os.path.isabs(program) and (program.startswith("/usr/") or program.startswith("/opt/")) and "/../" not in program):
-    sys.exit("应用记录无效")
+    sys.exit("Недопустимая запись приложения")
 if not os.access(program, os.X_OK):
-    sys.exit("应用程序缺失，请修复安装")
+    sys.exit("Исполняемый файл приложения отсутствует. Восстановите установку.")
 CHECK
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 program=$(mktemp "$base/session.XXXXXX")

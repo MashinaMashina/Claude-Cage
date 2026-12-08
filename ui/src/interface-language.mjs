@@ -31,6 +31,10 @@ export async function prepareInterfaceLanguage(active) {
   const loadDesktop = desktopCatalogs[`../../internal/uilocale/${active}-desktop.json`];
   if (!loadDesktop) return load();
   const [catalog, desktopMessages] = await Promise.all([load(), loadDesktop()]);
+  if (active === "ru") {
+    const { default: networkMessages } = await import("./ru-network-messages.json");
+    return { ...catalog, ...desktopMessages, ...networkMessages };
+  }
   return { ...catalog, ...desktopMessages };
 }
 

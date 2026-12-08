@@ -278,7 +278,7 @@ func (b *workspaceControlBridge) handleAppearance(w http.ResponseWriter, r *http
 		a.Dark.Ink = *patch.DarkInk
 	}
 	if err := a.validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAppError(w, err, http.StatusBadRequest)
 		return
 	}
 	if err := writePrivate(filepath.Join(s.profile, "appearance.json"), a); err != nil {
@@ -406,7 +406,7 @@ func (b *workspaceControlBridge) handleExtensions(w http.ResponseWriter, r *http
 			return
 		}
 		if err := s.setHostPluginOn(targetName, body.Action == "enable"); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAppError(w, err, http.StatusBadRequest)
 			return
 		}
 		b.scheduleReload()

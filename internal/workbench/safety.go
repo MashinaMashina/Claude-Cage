@@ -346,7 +346,7 @@ func (s *Server) safetyExport(w http.ResponseWriter, r *http.Request) {
 	report := s.safety.Report
 	s.mu.Unlock()
 	if report == nil {
-		http.Error(w, "尚无检测报告", 404)
+		russianHTTPError(w, "Отчёта о проверке ещё нет.", 404)
 		return
 	}
 	// Exports cannot authorize networking and contain no proxy hash, address,
@@ -402,7 +402,7 @@ func (s *Server) guestObservation(ctx context.Context, input map[string]any) (gu
 		return observation, probe
 	}
 	if err = json.Unmarshal(output, &observation); err != nil {
-		return observation, errors.New("客机检测返回格式无效")
+		return observation, usererror.Russian("Гостевая система вернула результат проверки в недопустимом формате.")
 	}
 	return observation, nil
 }
@@ -466,7 +466,7 @@ func (s *Server) browserObservation(ctx context.Context, cfg cage.Config, networ
 	body, _ := json.Marshal(map[string]any{"network": network, "timezone": cfg.Timezone})
 	data, err := s.guestAPI(ctx, token, "POST", "/audit", body)
 	if err == nil && json.Unmarshal(data, &observation) != nil {
-		err = errors.New("浏览器返回的检测结果格式无效，请更新或重启环境")
+		err = usererror.Russian("Браузер вернул результат проверки в недопустимом формате. Обновите или перезапустите среду.")
 	}
 	if err != nil {
 		return observation, browserProbeError{err}
@@ -509,7 +509,7 @@ func exitRetryFits(ctx context.Context, readBudget time.Duration) bool {
 
 func (s *Server) waitExitRetry(ctx context.Context, source string, first networkObservation) error {
 	_ = diagnostics.New(s.profile).Record("warn", "safety-probe", fmt.Sprintf("stage=%s retry=1 status=%d detail=%s", source, first.Status, diagnosticFailureDetail(first)))
-	s.setMessage("出口检测暂时超时，正在重试一次；外网保持关闭…")
+	s.setMessage("Время ожидания проверки внешнего IP истекло. Выполняется повторная попытка. Доступ в интернет закрыт…")
 	timer := time.NewTimer(time.Second)
 	defer timer.Stop()
 	select {
@@ -1043,7 +1043,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	s.mu.Unlock()
 	if paused {
 		s.safetyOp.Unlock()
-		return errors.New("外网已手动暂停；可重新检测以恢复联网")
+		return usererror.Russian("Доступ в интернет приостановлен вручную. Повторите проверку, чтобы восстановить подключение.")
 	}
 	defer func() { s.mu.Lock(); s.checkCancel = nil; s.mu.Unlock() }()
 	state, err := client.BeginCheck(ctx)
@@ -1072,7 +1072,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 		return err
 	}
 	if cfg.ExitPolicy.NeedsBinding() {
-		s.setMessage("正在首次绑定此出口节点的 IP 或地区…")
+		s.setMessage("Первичная привязка IP-адреса или региона этого выходного узла…")
 		s.mu.Lock()
 		options := s.preferences.locationOptions()
 		s.mu.Unlock()
@@ -1369,7 +1369,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	paused = s.networkPaused
 	s.mu.Unlock()
 	if paused || ctx.Err() != nil {
-		return errors.New("检测已取消，外网保持关闭")
+		return usererror.Russian("Проверка отменена. Доступ в интернет закрыт.")
 	}
 	state, err = client.Grant(ctx, report)
 	if err != nil {

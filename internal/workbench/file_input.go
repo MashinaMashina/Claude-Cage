@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,7 +59,7 @@ func desktopFileSocket(desktopID string) (string, error) {
 		return "/run/desktop-session/files.sock", nil
 	default:
 		if !validClaudeID(desktopID) {
-			return "", errors.New("桌面实例标识无效")
+			return "", usererror.Russian("Недопустимый идентификатор экземпляра Desktop.")
 		}
 		return "/run/desktop-" + desktopID + "/files.sock", nil
 	}
@@ -316,9 +315,9 @@ func (s *Server) pollAllDesktopFiles(ctx context.Context) (map[string]any, error
 		case readErr != nil:
 			return nil, usererror.Wrap("读取文件传递结果", readErr, "结果没有完整返回，请恢复连接后核对文件是否已收到。")
 		case len(data) > limit:
-			return nil, errors.New("读取文件传递结果失败：服务返回的数据超过限制。请分批处理文件；持续出现时导出诊断包。")
+			return nil, usererror.Russian("Не удалось прочитать результат передачи: ответ службы слишком велик. Передавайте файлы частями. Если ошибка повторится, экспортируйте пакет диагностики.")
 		default:
-			return nil, errors.New("读取文件传递结果失败：服务没有返回有效的文件记录。请重新打开接收文件的应用；旧环境请先更新环境组件。")
+			return nil, usererror.Russian("Не удалось прочитать результат передачи: служба вернула недопустимую запись файла. Откройте приложение-получатель снова. В старой среде сначала обновите компоненты.")
 		}
 	}
 	return s.mergeDesktopFilePoll(raw), nil
@@ -403,9 +402,9 @@ func (s *Server) guestFilesForDesktop(ctx context.Context, desktopID, target, me
 		case readErr != nil:
 			return nil, usererror.Wrap("读取文件传递结果", readErr, "结果没有完整返回，请恢复连接后核对文件是否已收到。")
 		case len(data) > 65536:
-			return nil, errors.New("读取文件传递结果失败：服务返回的数据超过 64 KiB。请分批处理文件；持续出现时导出诊断包。")
+			return nil, usererror.Russian("Не удалось прочитать результат передачи: ответ службы превышает 64 КиБ. Передавайте файлы частями. Если ошибка повторится, экспортируйте пакет диагностики.")
 		default:
-			return nil, errors.New("读取文件传递结果失败：服务没有返回有效的文件记录。请重新打开接收文件的应用；旧环境请先更新环境组件。")
+			return nil, usererror.Russian("Не удалось прочитать результат передачи: служба вернула недопустимую запись файла. Откройте приложение-получатель снова. В старой среде сначала обновите компоненты.")
 		}
 	}
 	return result, nil
@@ -439,7 +438,7 @@ except FileNotFoundError:
     pass
 `
 
-var errProjectUnreadable = errors.New("项目文件夹暂时无法读取，请检查共享连接后重试。持续失败时，请保存工作后重启环境")
+var errProjectUnreadable = usererror.Russian("Папка проекта временно недоступна. Проверьте подключение общего каталога и повторите попытку. Если ошибка повторяется, сохраните работу и перезапустите среду.")
 
 // checkProjectReadable bounds the check, so a stalled share fails this
 // handoff within seconds instead of blocking the Claude Desktop file service.
@@ -483,23 +482,23 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Desktop != "" && input.Desktop != "default" && !validClaudeID(input.Desktop) {
-		http.Error(w, "桌面实例标识无效", 400)
+		russianHTTPError(w, "Недопустимый идентификатор экземпляра Desktop.", 400)
 		return
 	}
 	if !(action == "start" && (input.Target == "browser" && input.ID != "" && len(input.ID) <= 256 || input.Target == "desktop")) && !validFileTargetID(input.Target, input.ID) {
-		http.Error(w, "文件目标无效", 400)
+		russianHTTPError(w, "Недопустимое место передачи файла.", 400)
 		return
 	}
 	if !s.fileTargetReady(input.Target, input.ID) {
-		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
+		russianHTTPError(w, "Место передачи файла закрыто или среда ещё не готова.", 409)
 		return
 	}
 	if action == "start" && input.Kind != "drop" && input.Kind != "paste" {
-		http.Error(w, "文件传递方式无效", 400)
+		russianHTTPError(w, "Недопустимый способ передачи файлов.", 400)
 		return
 	}
 	if (action == "directory" || action == "download-retry") && input.Target != "desktop" {
-		http.Error(w, "文件夹目标无效", 400)
+		russianHTTPError(w, "Недопустимый выбор папки назначения.", 400)
 		return
 	}
 	if action == "directory" {
@@ -509,7 +508,7 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.op.Unlock()
 		if !s.fileTargetReady("desktop", input.ID) || s.busy() {
-			http.Error(w, "环境尚未就绪或正在处理其他操作，请稍后重试", 409)
+			russianHTTPError(w, "Среда ещё не готова или занята другой операцией. Повторите попытку позже.", 409)
 			return
 		}
 	}
@@ -518,7 +517,7 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(input)
 	if action == "directory" {
 		if input.Workspace == "" {
-			http.Error(w, "请选择已打开的项目", 400)
+			russianHTTPError(w, "Выберите один из открытых проектов.", 400)
 			return
 		}
 		workspace, err := s.connectProject(input.Workspace, false)
@@ -531,7 +530,7 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 		// keep their own liveness checks.
 		if workspace != s.environmentDir() && !isClientMountPath(workspace) {
 			if err := s.checkProjectReadable(ctx, path); err != nil {
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				writeAppError(w, err, http.StatusServiceUnavailable)
 				return
 			}
 		}
@@ -582,7 +581,7 @@ func (s *Server) desktopFileRequests(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Service/transport failures are not invalid user input. pollAllDesktopFiles has
 		// already recorded the bounded diagnostic, including the real exit code.
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		writeAppError(w, err, http.StatusServiceUnavailable)
 		return
 	}
 	s.rememberDesktopDownloads(result)
@@ -635,11 +634,11 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 	target, id, name := r.PathValue("target"), r.PathValue("id"), r.URL.Query().Get("name")
 	if !validFileTargetID(target, id) || !browserFileName(name) {
-		http.Error(w, "文件名或上传目标无效", 400)
+		russianHTTPError(w, "Недопустимое имя файла или место загрузки.", 400)
 		return
 	}
 	if !s.fileTargetReady(target, id) {
-		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
+		russianHTTPError(w, "Место передачи файла закрыто или среда ещё не готова.", 409)
 		return
 	}
 	if target == "browser" {
@@ -677,7 +676,7 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		// answers with the former data directory.
 		valid := (s.linuxPathHasPrefix(path, "/home/cage/.local/share/workbench/attachments/files/") || s.linuxPathHasPrefix(path, "/home/cage/.local/share/cage/attachments/files/")) && !strings.ContainsAny(path, "\x00\r\n")
 		if !valid {
-			http.Error(w, "文件保存路径无效", 502)
+			russianHTTPError(w, "Недопустимый путь сохранения файла.", 502)
 			return
 		}
 	}

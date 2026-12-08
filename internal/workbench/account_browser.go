@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const (
@@ -28,11 +29,11 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持账号浏览器", http.StatusNotImplemented)
+		russianHTTPError(w, "В этой среде браузер аккаунта пока недоступен.", http.StatusNotImplemented)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在处理其他操作，请稍后重试", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	defer s.op.Unlock()
@@ -58,7 +59,7 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 	if accountID == "" {
 		label = strings.TrimSpace(label)
 		if !validClaudeLabel(label) {
-			return "", errors.New("请填写账号浏览器名称，最多 64 个字符，不能含控制字符")
+			return "", usererror.Russian("Укажите имя браузера аккаунта. Допустимо до 64 символов без управляющих символов.")
 		}
 		if node != "" {
 			if err := s.validateAccountNode(node); err != nil {
@@ -67,19 +68,19 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 		}
 		accountID = randomToken()[:24]
 		if list.find(accountID) != nil || list.PendingLogin == accountID {
-			return "", errors.New("账号浏览器标识冲突，请重试")
+			return "", usererror.Russian("Конфликт идентификаторов браузера аккаунта. Повторите попытку.")
 		}
 		list.Accounts = append(list.Accounts, claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label, ProxyNodeID: node})
 	}
 	a := list.find(accountID)
 	if a == nil || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {
-		return "", errors.New("请使用独立账号和账号出口创建浏览器")
+		return "", usererror.Russian("Для создания браузера выберите отдельный аккаунт и его прокси-выход.")
 	}
 	if a.BrowserProfile {
 		return a.DesktopInstanceID, nil
 	}
 	if s.claudeLoginActive(a.ID) {
-		return "", errors.New("请先结束该账号的登录，再启用账号浏览器")
+		return "", usererror.Russian("Завершите вход в этот аккаунт перед включением браузера аккаунта.")
 	}
 	entry, err := list.createDesktop(a.ID)
 	if err != nil {
@@ -90,12 +91,12 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 		defer cancel()
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+entry.ID+".service")
 		if err != nil {
-			return "", errors.New("无法确认账号窗口状态，暂未启用账号浏览器")
+			return "", usererror.Russian("Не удалось проверить состояние окна аккаунта. Браузер аккаунта не включён.")
 		}
 		switch strings.TrimSpace(string(state)) {
 		case "inactive", "failed":
 		default:
-			return "", errors.New("请先关闭该账号的 Desktop，再启用账号浏览器")
+			return "", usererror.Russian("Закройте Desktop этого аккаунта перед включением браузера аккаунта.")
 		}
 	}
 	a.BrowserProfile = true
@@ -121,7 +122,7 @@ func (s *Server) checkAccountBrowserNode(parent context.Context, node string) er
 // lock used to change its route or delete it.
 func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, address string) error {
 	if !a.BrowserProfile {
-		return errors.New("此账号没有独立浏览器配置")
+		return usererror.Russian("У этого аккаунта нет отдельного профиля браузера.")
 	}
 	if err := s.changeAccountDesktop(ctx, a.DesktopInstanceID, a, "browser"); err != nil {
 		return err
@@ -133,7 +134,7 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 // official authorization links. The guest opens it in the account display.
 func (s *Server) sendAccountBrowser(parent context.Context, a claudeAccount, address string) error {
 	if !a.BrowserProfile || !validClaudeID(a.DesktopInstanceID) {
-		return errors.New("账号浏览器配置无效")
+		return usererror.Russian("Недопустимая конфигурация браузера аккаунта.")
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()

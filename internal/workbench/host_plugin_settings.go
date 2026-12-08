@@ -17,6 +17,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // A plugin's settings are kept in two files of the profile. What may be read
@@ -34,7 +35,7 @@ const (
 
 // errPluginSecretsLocked is a plugin that cannot receive its secrets while
 // Cage is locked.
-var errPluginSecretsLocked = errors.New("Cage 已锁定，解锁后插件会重新启动")
+var errPluginSecretsLocked = usererror.Russian("Cage заблокирован. Плагин перезапустится после разблокировки.")
 
 type pluginSettingsRecord struct {
 	Values map[string]string `json:"values,omitempty"`
@@ -95,23 +96,23 @@ func (a *localAccount) withPluginSecrets(mutate bool, fn func(map[string]map[str
 	secrets := map[string]map[string]string{}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		return errors.New("无法读取插件密钥")
+		return usererror.Russian("Не удалось прочитать секрет плагина.")
 	}
 	if err == nil {
 		if host.CheckPrivateFile(path) != nil {
-			return errors.New("插件密钥文件权限不安全")
+			return usererror.Russian("Права доступа к файлу секретов плагинов небезопасны.")
 		}
 		var sealed vaultEnvelope
 		if len(raw) > pluginSecretsLimit*2 || json.Unmarshal(raw, &sealed) != nil || sealed.Version != 1 || len(sealed.Nonce) != aead.NonceSize() {
-			return errors.New("插件密钥文件损坏；现有文件未修改")
+			return usererror.Russian("Файл секретов плагинов повреждён. Существующий файл не изменён.")
 		}
 		plain, err := aead.Open(nil, sealed.Nonce, sealed.Data, []byte(pluginSecretsDomain))
 		if err != nil {
-			return errors.New("插件密钥无法解密；现有文件未修改")
+			return usererror.Russian("Не удалось расшифровать секреты плагина. Существующий файл не изменён.")
 		}
 		defer clear(plain)
 		if len(plain) > pluginSecretsLimit || json.Unmarshal(plain, &secrets) != nil {
-			return errors.New("插件密钥内容无效；现有文件未修改")
+			return usererror.Russian("Недопустимое содержимое секретов плагина. Существующий файл не изменён.")
 		}
 		if secrets == nil {
 			secrets = map[string]map[string]string{}
@@ -126,14 +127,14 @@ func (a *localAccount) withPluginSecrets(mutate bool, fn func(map[string]map[str
 	}
 	defer clear(plain)
 	if len(plain) > pluginSecretsLimit {
-		return errors.New("插件密钥过多，请删除不再使用的密钥")
+		return usererror.Russian("Слишком много секретов плагинов. Удалите те, которыми больше не пользуетесь.")
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
 		return err
 	}
 	if err = writePrivate(path, vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(pluginSecretsDomain))}); err != nil {
-		return errors.New("插件密钥未能保存，请检查磁盘空间与权限")
+		return usererror.Russian("Не удалось сохранить секреты плагина. Проверьте свободное место и права доступа.")
 	}
 	return nil
 }
@@ -276,15 +277,15 @@ func pluginSettingsMissingMessage(titles []string) string {
 // needs confirmGuest: the secret then leaves this computer.
 func (s *Server) savePluginSettings(name string, values map[string]*string, confirmGuest bool) error {
 	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
-		return errors.New("插件名称无效")
+		return usererror.Russian("Недопустимое имя плагина.")
 	}
 	manifest, err := hostbridge.LoadManifest(filepath.Join(s.hostPluginDir(), name))
 	if err != nil || manifest.Name != name {
-		return errors.New("没有找到这个插件")
+		return usererror.Russian("Плагин не найден.")
 	}
 	settings := pluginSettingsOf(manifest)
 	if len(settings) == 0 {
-		return errors.New("这个插件没有可填写的设置")
+		return usererror.Russian("У этого плагина нет настраиваемых параметров.")
 	}
 	s.pluginSettingsMu.Lock()
 	defer s.pluginSettingsMu.Unlock()
@@ -324,7 +325,7 @@ func (s *Server) savePluginSettings(name string, values map[string]*string, conf
 		giving = giving || value != nil
 	}
 	if giving && manifest.Kind == hostbridge.KindGuest && !confirmGuest {
-		return errors.New("把密钥交给环境内的插件前，请先确认风险")
+		return usererror.Russian("Подтвердите, что понимаете риск передачи секрета плагину внутри среды.")
 	}
 	if len(secrets) > 0 {
 		err = s.account.withPluginSecrets(true, func(all map[string]map[string]string) error {

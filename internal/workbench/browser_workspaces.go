@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // Browser URLs use guest paths. The workbench's project and terminal actions
@@ -20,7 +21,7 @@ import (
 func (s *Server) browserStateForHost(body []byte) ([]byte, error) {
 	var state map[string]json.RawMessage
 	if err := json.Unmarshal(body, &state); err != nil {
-		return nil, errors.New("浏览器状态无效")
+		return nil, usererror.Russian("Недопустимое состояние браузера.")
 	}
 	// Cache completed default saves on the host so Open/Reveal continue to work
 	// after the VM stops. A user-selected Save As location always wins.
@@ -52,11 +53,11 @@ func (s *Server) browserStateForHost(body []byte) ([]byte, error) {
 	}
 	var tabs []map[string]json.RawMessage
 	if err := json.Unmarshal(state["tabs"], &tabs); err != nil {
-		return nil, errors.New("浏览器标签状态无效")
+		return nil, usererror.Russian("Недопустимое состояние вкладки браузера.")
 	}
 	authorized, err := s.projectPaths()
 	if err != nil {
-		return nil, errors.New("无法读取项目列表")
+		return nil, usererror.Russian("Не удалось прочитать список проектов.")
 	}
 	byGuest := make(map[string]string, len(authorized))
 	for _, hostPath := range authorized {

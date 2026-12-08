@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if systemctl is-active --quiet desktop-session.service; then
-  test -f /run/desktop-session/keyring-ready || { echo '请先保存并关闭现有 Claude Desktop，再使用 Cage 账户重新打开。' >&2; exit 1; }
+  test -f /run/desktop-session/keyring-ready || { echo 'Сохраните работу, закройте Claude Desktop и откройте его снова с аккаунтом Cage.' >&2; exit 1; }
   exit 0
 fi
 if systemctl is-failed --quiet desktop-session.service; then
@@ -22,6 +22,6 @@ status=0
 desktop_start /run/desktop-session desktop-session.service sudo systemctl start desktop-session.service || status=$?
 case $status in
   0) started=1 ;;
-  2) echo '图形会话未能启动。' >&2; exit 1 ;;
-  *) echo 'Claude Desktop 未能启动或密钥环未能解锁；已有登录数据保持不变。' >&2; exit 1 ;;
+  2) echo 'Не удалось запустить графическую сессию.' >&2; exit 1 ;;
+  *) echo 'Не удалось запустить Claude Desktop или разблокировать связку ключей. Данные входа сохранены.' >&2; exit 1 ;;
 esac

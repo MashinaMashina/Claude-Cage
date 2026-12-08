@@ -151,7 +151,7 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if containerenv.Configured(s.profile) {
-		http.Error(w, "容器资源由服务器部署配置管理", http.StatusBadRequest)
+		russianHTTPError(w, "Ресурсы контейнера задаются конфигурацией развёртывания на сервере.", http.StatusBadRequest)
 		return
 	}
 	if input.Allocation != nil {

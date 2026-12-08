@@ -15,6 +15,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type desktopLocal struct {
@@ -62,17 +63,17 @@ func (c *controllerClient) localControl(ctx context.Context, action string, inpu
 	switch status {
 	case http.StatusOK:
 		if action == "status" && (reply.OwnerID != localControllerID(c.record.Token) || reply.Identity.PID != c.record.PID || reply.Identity.Protocol != controlProtocol || !reply.Identity.matches(c.record.Controller) || !remoteInstanceID.MatchString(reply.InstanceID)) {
-			return reply, errors.New("无法确认本机控制服务身份")
+			return reply, usererror.Russian("Не удалось подтвердить подлинность локальной службы управления.")
 		}
 		return reply, nil
 	case http.StatusLocked:
 		return reply, errDesktopLocalLocked
 	case http.StatusNotFound:
-		return reply, errors.New("当前本机后台版本不支持环境切换，请先在原工作台保存任务并完成后台更新")
+		return reply, usererror.Russian("Текущая версия локального бэкенда не поддерживает переключение среды. Сохраните работу в исходном рабочем пространстве и обновите бэкенд.")
 	case http.StatusConflict:
-		return reply, errors.New("本机仍有操作或状态已变化，请重新确认")
+		return reply, usererror.Russian("В локальной среде ещё выполняется операция или её состояние изменилось. Подтвердите действие снова.")
 	default:
-		return reply, errors.New("本机控制服务未接受此操作")
+		return reply, usererror.Russian("Локальная служба управления отклонила операцию.")
 	}
 }
 
@@ -141,7 +142,7 @@ func (d *desktopLocal) Attach(ctx context.Context, controllerID string) (*remote
 	defer c.close()
 	want, err := currentController()
 	if err != nil || !want.matches(c.launch.Controller) || !sameControllerConfig(c.launch.ConfigPath, d.config) || c.launch.ClientOnly || c.launch.DesktopGateway {
-		return nil, errors.New("本机后台身份已变化，请重新选择")
+		return nil, usererror.Russian("Идентификатор локального бэкенда изменился. Выберите подключение снова.")
 	}
 	bootstrap, cancel := context.WithTimeout(ctx, localBootstrapTimeout)
 	defer cancel()
@@ -150,7 +151,7 @@ func (d *desktopLocal) Attach(ctx context.Context, controllerID string) (*remote
 		return nil, err
 	}
 	if !view.Known || controllerID == "" || view.ControllerID != controllerID {
-		return nil, errors.New("本机后台已变化，请重新选择")
+		return nil, usererror.Russian("Локальный бэкенд изменился. Выберите подключение снова.")
 	}
 	return d.localSession(ctx, bootstrap, c, view)
 }
@@ -161,7 +162,7 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 		return nil, err
 	}
 	if !st.Available {
-		return nil, errors.New("此安装缺少本机运行组件")
+		return nil, usererror.Russian("В этой установке отсутствуют локальные компоненты среды.")
 	}
 	if !st.Known && st.ServiceRunning && st.ControllerID == "" {
 		wait, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -186,7 +187,7 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 		if handed {
 			st, err = d.Status(ctx)
 			if err != nil || !st.Known || st.ServiceRunning {
-				return nil, errors.New("已有本机服务尚未完全退出，请刷新状态后重试")
+				return nil, usererror.Russian("Локальная служба ещё не завершила работу. Обновите состояние и повторите попытку.")
 			}
 		}
 	}
@@ -241,7 +242,7 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 			if probeErr == nil {
 				defer c.close()
 				if st.ControllerID != "" && view.ControllerID != st.ControllerID {
-					return nil, errors.New("本机后台已变化，请重新选择")
+					return nil, usererror.Russian("Локальный бэкенд изменился. Выберите подключение снова.")
 				}
 				life := ctx
 				if launchID != "" && view.LaunchID == launchID {
@@ -264,7 +265,7 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 		}
 		select {
 		case <-bootstrap.Done():
-			return nil, errors.New("无法连接本机控制服务，请检查本机状态")
+			return nil, usererror.Russian("Не удалось подключиться к локальной службе управления. Проверьте локальное состояние.")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -294,7 +295,7 @@ func (d *desktopLocal) ReleaseOwnedIdle(ctx context.Context, expected DesktopLoc
 		return false, nil
 	}
 	if !expected.Known || !view.Known || view.ControllerID != expected.ControllerID || view.Busy || view.Running || view.LiveTerminals > 0 {
-		return false, errors.New("本机后台或任务状态已变化，请重新确认")
+		return false, usererror.Russian("Состояние локального бэкенда или задачи изменилось. Подтвердите действие снова.")
 	}
 	if err := d.Release(ctx, expected, false); err != nil {
 		return false, err
@@ -350,12 +351,12 @@ func (d *desktopLocal) releaseStaleSession(ctx context.Context, expected Desktop
 	for processExists(c.record.PID) {
 		select {
 		case <-releaseCtx.Done():
-			return false, errors.New("本机控制进程仍未退出")
+			return false, usererror.Russian("Локальный процесс управления ещё не завершился.")
 		case <-time.After(75 * time.Millisecond):
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(d.profile, "control.json")); !os.IsNotExist(err) || !controllerLockFree(d.profile) {
-		return false, errors.New("本机控制服务状态已变化，请重新确认")
+		return false, usererror.Russian("Состояние локальной службы управления изменилось. Подтвердите действие снова.")
 	}
 	return true, nil
 }
@@ -451,20 +452,20 @@ func (d *desktopLocal) localSession(life, bootstrap context.Context, c *controll
 	var launch launchResponse
 	status, err := c.callContext(bootstrap, "POST", "/api/launch", map[string]string{"token": c.record.Token}, &launch)
 	if err != nil || status != http.StatusOK || launch.Controller != view.Identity {
-		return nil, errors.New("本机后台身份已变化，请重新选择")
+		return nil, usererror.Russian("Идентификатор локального бэкенда изменился. Выберите подключение снова.")
 	}
 	u, err := url.Parse(launch.URL)
 	if err != nil || u.Scheme+"://"+u.Host != c.origin || u.User != nil || u.Fragment == "" {
-		return nil, errors.New("本机连接入口无效")
+		return nil, usererror.Russian("Недопустимый адрес локального подключения.")
 	}
 	status, err = c.callContext(bootstrap, "POST", "/api/session", map[string]string{"token": u.Fragment}, nil)
 	if err != nil || status != http.StatusOK {
-		return nil, errors.New("本机会话认证失败")
+		return nil, usererror.Russian("Не удалось подтвердить подлинность локальной сессии.")
 	}
 	var m RemoteEntry
 	status, err = c.callContext(bootstrap, "GET", "/api/remote/manifest", nil, &m)
 	if err != nil || status != http.StatusOK || m.InstanceID != view.InstanceID || m.APIProtocol != remoteAPIProtocol || m.Origin != c.origin || m.Platform != runtime.GOOS {
-		return nil, errors.New("本机工作台版本或环境身份不符")
+		return nil, usererror.Russian("Версия локального рабочего пространства или идентификатор среды не совпадает с ожидаемым.")
 	}
 	manifest := remotehost.PublicManifest{APIProtocol: m.APIProtocol, InstanceID: m.InstanceID, Version: m.Version, Platform: m.Platform, Runtime: m.Runtime, Capabilities: m.Capabilities}
 	c.client.Jar.SetCookies(u, []*http.Cookie{{
@@ -476,11 +477,11 @@ func (d *desktopLocal) localSession(life, bootstrap context.Context, c *controll
 
 func (d *desktopLocal) Release(ctx context.Context, expected DesktopLocalStatus, stop bool) error {
 	if !expected.Known || !expected.ServiceRunning || expected.ControllerID == "" {
-		return errors.New("请先确认本机控制服务身份")
+		return usererror.Russian("Сначала подтвердите подлинность локальной службы управления.")
 	}
 	c, err := openController(d.profile)
 	if err != nil {
-		return errors.New("本机控制服务已变化，请刷新后重试")
+		return usererror.Russian("Локальная служба управления изменилась. Обновите состояние и повторите попытку.")
 	}
 	defer c.close()
 	return c.releaseLocal(ctx, expected, stop)
@@ -497,7 +498,7 @@ func (c *controllerClient) releaseLocal(ctx context.Context, expected DesktopLoc
 	if reply.JobRunning {
 		jobID := reply.JobID
 		if jobID == "" || !stop {
-			return errors.New("本机停止作业身份无效")
+			return usererror.Russian("Недопустимый идентификатор локальной задачи остановки.")
 		}
 		for {
 			select {
@@ -510,13 +511,13 @@ func (c *controllerClient) releaseLocal(ctx context.Context, expected DesktopLoc
 				return err
 			}
 			if view.JobID != jobID || view.JobFailed {
-				return errors.New("本机停止作业已变化或失败，请回到本机确认状态")
+				return usererror.Russian("Локальная задача остановки изменилась или завершилась с ошибкой. Проверьте состояние в локальном Cage.")
 			}
 			if view.JobRunning {
 				continue
 			}
 			if !view.Known || view.Busy || view.Running || view.LiveTerminals != 0 {
-				return errors.New("本机工作尚未完全停止")
+				return usererror.Russian("Локальные задачи ещё не завершились.")
 			}
 			_, err = c.localControl(ctx, "release", desktopLocalRequest{ControllerID: view.ControllerID, JobID: jobID})
 			if err != nil {
@@ -531,17 +532,17 @@ func (c *controllerClient) releaseLocal(ctx context.Context, expected DesktopLoc
 	for processExists(c.record.PID) {
 		select {
 		case <-ctx.Done():
-			return errors.New("本机控制进程仍未退出")
+			return usererror.Russian("Локальный процесс управления ещё не завершился.")
 		case <-time.After(75 * time.Millisecond):
 		}
 	}
 	// Unlike a cold selector probe, this explicit release may query an existing
 	// local container engine to verify that its workload actually stopped.
 	if _, err := os.Lstat(filepath.Join(c.profile, "control.json")); !os.IsNotExist(err) || !controllerLockFree(c.profile) {
-		return errors.New("本机控制服务状态已变化，请重新确认")
+		return usererror.Russian("Состояние локальной службы управления изменилось. Подтвердите действие снова.")
 	}
 	if running, err := controllerVMState(c.profile); err != nil || running || managedproxy.ConfirmStopped(ctx, c.profile) != nil {
-		return errors.New("本机资源状态待确认")
+		return usererror.Russian("Не удалось подтвердить состояние локальных ресурсов.")
 	}
 	return nil
 }

@@ -54,7 +54,7 @@ func (s *Server) hostIsHeadless() bool {
 // capabilities so a connected desktop client can compute an incremental sync.
 func (s *Server) getHostPluginSync(w http.ResponseWriter, r *http.Request) {
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请通过受信任的 Cage 桌面窗口同步插件", http.StatusForbidden)
+		russianHTTPError(w, "Синхронизируйте плагины через доверенное десктопное окно Cage.", http.StatusForbidden)
 		return
 	}
 	s.mu.Lock()
@@ -95,31 +95,31 @@ func (s *Server) getHostPluginSync(w http.ResponseWriter, r *http.Request) {
 // modifying grants, settings or secrets.
 func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请通过受信任的 Cage 桌面窗口同步插件", http.StatusForbidden)
+		russianHTTPError(w, "Синхронизируйте плагины через доверенное десктопное окно Cage.", http.StatusForbidden)
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if !hostbridge.ValidPluginName(name) {
-		http.Error(w, "插件名称无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимое имя плагина.", http.StatusBadRequest)
 		return
 	}
 	// A bundled plugin uninstalled on this computer stays uninstalled until
 	// it is restored here; a connecting client does not put it back.
 	if s.bundledPlugins().dismissed(name) {
-		http.Error(w, "此插件已在远程主机上卸载，可在远程主机的插件页恢复", http.StatusUnprocessableEntity)
+		russianHTTPError(w, "Плагин удалён с удалённого компьютера. Его можно восстановить на странице плагинов этого компьютера.", http.StatusUnprocessableEntity)
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, hostbridge.PluginArchiveLimit+1))
 	if err != nil {
-		requestError(w, errors.New("无法读取插件压缩包"))
+		russianRequestError(w, "Не удалось прочитать архив плагина.")
 		return
 	}
 	if len(data) == 0 || int64(len(data)) > hostbridge.PluginArchiveLimit {
-		http.Error(w, "插件压缩包为空或超出大小限制", http.StatusRequestEntityTooLarge)
+		russianHTTPError(w, "Архив плагина пуст или превышает допустимый размер.", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在执行其他操作，请稍后再试", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	defer s.op.Unlock()
@@ -128,7 +128,7 @@ func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 	ready, closing := s.ready, s.closing
 	s.mu.Unlock()
 	if closing {
-		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
+		russianHTTPError(w, "Сервис завершает работу", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -151,7 +151,7 @@ func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.hostIsHeadless() && hostbridge.RequiresGUI(manifest) {
-		http.Error(w, "远程主机无图形桌面，不支持需要屏幕或键鼠权限的主机插件", http.StatusConflict)
+		russianHTTPError(w, "На удалённом компьютере нет графического рабочего стола. Плагины хоста, которым нужен доступ к экрану, клавиатуре или мыши, недоступны.", http.StatusConflict)
 		return
 	}
 

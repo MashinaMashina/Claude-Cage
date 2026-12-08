@@ -8,15 +8,15 @@ set -euo pipefail
 case "$(dpkg --print-architecture)" in
   amd64) arch=amd64 ;;
   arm64) arch=arm64 ;;
-  *) echo '此处理器暂不支持这个应用。' >&2; exit 1 ;;
+  *) echo 'Приложение пока не поддерживает этот процессор.' >&2; exit 1 ;;
 esac
 record_dir="/usr/local/lib/desktop-apps/$app_id"
 lock_dir="$HOME/.local/share/desktop-apps/$app_id"
 mkdir -p "$lock_dir"
 exec 8>"$lock_dir/install.lock"
-flock -n 8 || { echo '这个应用正在安装或更新，请稍候。' >&2; exit 1; }
+flock -n 8 || { echo 'Приложение устанавливается или обновляется. Подождите.' >&2; exit 1; }
 if systemctl is-active --quiet "desktop-$app_id.service"; then
-  echo '请先保存工作并关闭应用，再更新或修复安装。' >&2
+  echo 'Сохраните работу и закройте приложение перед обновлением или восстановлением установки.' >&2
   exit 1
 fi
 temporary=$(mktemp -d)
@@ -40,7 +40,7 @@ previous_version=
 if sudo test -s "$record_dir/app.json"; then
   previous_version=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("version",""))' "$record_dir/app.json" 2>/dev/null || :)
 fi
-printf '正在准备安装依赖…\n'
+printf 'Подготовка зависимостей к установке…\n'
 cage_desktop_apt update
 # shellcheck disable=SC2086
 cage_desktop_apt install -y --no-install-recommends $app_dependencies ${app_packages:-}
@@ -104,10 +104,10 @@ download() {
     esac
   done
   part="$cache_dir/$key.part"
-  printf '正在从官方站点下载 %s…\n' "$release_version"
+  printf 'Загрузка версии %s с официального сайта…\n' "$release_version"
   for ((attempt=1; attempt<=attempts; attempt++)); do
     if (( attempt > 1 )); then
-      printf '下载中断，正在续传重试（%s/%s）…\n' "$attempt" "$attempts"
+      printf 'Загрузка прервалась. Попытка возобновления %s из %s…\n' "$attempt" "$attempts"
     fi
     if http="$(cage_curl_download "$part" --proto '=https' --proto-redir '=https' --max-redirs 5 -fSL --connect-timeout 15 --continue-at - --write-out '%{http_code}' "$release_url" -o "$part" </dev/null)"; then
       status=0
@@ -118,7 +118,7 @@ download() {
       if [[ -n $release_digest ]]; then
         if ! printf '%s  %s\n' "$release_digest" "$part" | sha256sum -c --quiet -; then
           rm -rf -- "$part" "$part.ranges"
-          echo '下载文件校验失败，安装已停止。' >&2
+          echo 'Загруженный файл не прошёл проверку. Установка остановлена.' >&2
           exit 1
         fi
       fi
@@ -158,12 +158,12 @@ case "$app_source" in
     # the vendor's own.
     vendor_source=$(sudo grep -rlsF -- "$app_repository" /etc/apt/sources.list.d 2>/dev/null | grep -vxF "$list" || :)
     if [[ -z $vendor_source ]]; then
-      printf '正在验证官方安装源…\n'
+      printf 'Проверка официального источника установки…\n'
       cage_curl_download "$temporary/key" --proto '=https' --proto-redir '=https' -fSL --connect-timeout 15 "$app_key" -o "$temporary/key"
       mkdir -m 0700 "$temporary/gnupg"
       gpg --batch --quiet --homedir "$temporary/gnupg" --import "$temporary/key" 2>/dev/null
       fingerprints=$(gpg --batch --homedir "$temporary/gnupg" --with-colons --list-keys | awk -F: '$1 == "fpr" {print $10}')
-      grep -qxF "$app_fingerprint" <<<"$fingerprints" || { echo '官方签名密钥与插件声明的指纹不符，安装已停止。' >&2; exit 1; }
+      grep -qxF "$app_fingerprint" <<<"$fingerprints" || { echo 'Отпечаток ключа подписи не совпадает с указанным в плагине. Установка остановлена.' >&2; exit 1; }
       gpg --batch --homedir "$temporary/gnupg" --export "$app_fingerprint" > "$temporary/keyring.gpg"
       if ! sudo test -e "$keyring"; then created_apt_keyring=$keyring; fi
       sudo install -m 0644 "$temporary/keyring.gpg" "$keyring"
@@ -174,7 +174,7 @@ case "$app_source" in
     fi
     declare -F cage_refresh_apt_sources >/dev/null && cage_refresh_apt_sources || :
     cage_desktop_apt update
-    printf '正在下载并安装最新版本…\n'
+    printf 'Загрузка и установка последней версии…\n'
     cage_desktop_apt install -y --no-install-recommends "$package"
     created_apt_list=
     created_apt_keyring=
@@ -191,8 +191,8 @@ case "$app_source" in
     resolve
     download "$temporary/app.deb"
     package=$(dpkg-deb -f "$temporary/app.deb" Package)
-    [[ $package =~ ^[a-z0-9][a-z0-9+.-]{1,62}$ ]] || { echo '下载的安装包无效。' >&2; exit 1; }
-    printf '正在安装 %s…\n' "$release_version"
+    [[ $package =~ ^[a-z0-9][a-z0-9+.-]{1,62}$ ]] || { echo 'Загруженный установочный пакет недействителен.' >&2; exit 1; }
+    printf 'Установка версии %s…\n' "$release_version"
     cage_desktop_apt install -y --no-install-recommends "$temporary/app.deb"
     version=$(dpkg-query -W -f='${Version}' "$package")
     ;;
@@ -205,7 +205,7 @@ case "$app_source" in
       :
     else
       download "$temporary/app.archive"
-      printf '正在解压 %s…\n' "$release_version"
+      printf 'Распаковка версии %s…\n' "$release_version"
       sudo install -d -m 0755 /opt/desktop-apps "$root" "$root/releases"
       staging="$root/releases/.staging"
       sudo rm -rf "$staging"
@@ -232,7 +232,7 @@ PLACE
       # Chromium-based applications need their sandbox helper set up as root.
       sudo find "$release" -maxdepth 3 -type f -name chrome-sandbox -exec chmod 4755 {} +
       program=$(python3 -I -c 'import json,sys;print(json.loads(sys.argv[1])[0])' "$app_command")
-      sudo test -x "$release/$program" || { echo '新版本中没有插件声明的启动程序，已保留原版本。' >&2; sudo rm -rf "$release"; exit 1; }
+      sudo test -x "$release/$program" || { echo 'В новой версии отсутствует указанный плагином исполняемый файл. Прежняя версия сохранена.' >&2; sudo rm -rf "$release"; exit 1; }
       sudo ln -sfn "releases/$release_version" "$root/current.new"
       sudo mv -Tf "$root/current.new" "$root/current"
       # Keep the release before this one to return to; remove older ones.
@@ -304,7 +304,7 @@ if [[ -n $app_schemes ]]; then
   done
 fi
 if [[ -n $previous_version && $previous_version == "$version" ]]; then
-  printf '已是最新版本 %s。\n' "$version"
+  printf 'Уже установлена последняя версия %s.\n' "$version"
 else
-  printf '已安装 %s。\n' "$version"
+  printf 'Установлена версия %s.\n' "$version"
 fi

@@ -14,6 +14,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // Guest is the Linux environment as one part of the workbench sees it.
@@ -68,7 +69,7 @@ func (s *Server) link() *guestLink {
 }
 
 // errSSHUnavailable is returned when the host has no trusted OpenSSH client.
-var errSSHUnavailable = errors.New("找不到可信的 OpenSSH 客户端（ssh）：请通过系统软件包安装；NixOS 与 GNU Guix 需将 OpenSSH 加入系统配置")
+var errSSHUnavailable = usererror.Russian("Не найден доверенный клиент OpenSSH (ssh). Установите его через менеджер пакетов системы. В NixOS и GNU Guix добавьте OpenSSH в конфигурацию системы.")
 
 // ssh prepares an SSH process to the environment. forwarding keeps the
 // forwards the arguments ask for; everything else refuses them.

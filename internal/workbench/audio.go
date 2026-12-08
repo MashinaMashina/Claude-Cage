@@ -25,7 +25,7 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	available := !s.closing && !s.guestUpdateRequired
 	s.mu.Unlock()
 	if !available || !s.vmRunning() {
-		http.Error(w, "请先启动并更新 Cage 环境", http.StatusConflict)
+		russianHTTPError(w, "Сначала запустите и обновите среду Cage.", http.StatusConflict)
 		return
 	}
 	if !websocket.IsWebSocketUpgrade(r) {
@@ -35,7 +35,7 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.audioClients >= 4 {
 		s.mu.Unlock()
-		http.Error(w, "声音连接过多，请关闭重复的工作台窗口", http.StatusConflict)
+		russianHTTPError(w, "Слишком много аудиоподключений. Закройте лишние окна Cage.", http.StatusConflict)
 		return
 	}
 	s.audioClients++
@@ -45,17 +45,17 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	command, renderErr := s.linuxTemplate(audioCaptureCommand)
 	if renderErr != nil {
-		http.Error(w, "音频创建配置无效", http.StatusConflict)
+		russianHTTPError(w, "Некорректные параметры аудиоподключения.", http.StatusConflict)
 		return
 	}
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось установить аудиоподключение.", http.StatusBadGateway)
 		return
 	}
 	if err = cmd.Start(); err != nil {
-		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось установить аудиоподключение.", http.StatusBadGateway)
 		return
 	}
 	defer func() { cancel(); pipe.Close(); _ = cmd.Wait() }()

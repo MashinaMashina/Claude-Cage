@@ -5,7 +5,7 @@ set -euo pipefail
 [[ $app_id =~ ^[0-9a-f]{24}$ ]]
 record_dir="/usr/local/lib/desktop-apps/$app_id"
 if systemctl is-active --quiet "desktop-$app_id.service"; then
-  echo '请先保存工作并关闭应用，再卸载。' >&2
+  echo 'Сохраните работу и закройте приложение перед удалением.' >&2
   exit 1
 fi
 sudo systemctl reset-failed "desktop-$app_id.service" 2>/dev/null || :
@@ -20,7 +20,7 @@ for path in record.get("vendor_files", []): print(path)' "$record_dir/app.json")
   # Purging removes the package's system configuration as well, never the
   # user's own files in the home folder.
   if [[ $source == apt || $source == deb ]] && [[ $package =~ ^[a-z0-9][a-z0-9+.-]{1,62}$ ]] && dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q ' installed$\| config-files$'; then
-    printf '正在卸载应用文件…\n'
+    printf 'Удаление файлов приложения…\n'
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 purge -y "$package" </dev/null
   fi
   for path in "${facts[@]:2}"; do
@@ -62,4 +62,4 @@ if root.is_dir():
     os.chmod(temporary, 0o644)
     os.replace(temporary, root / "schemes")
 SCHEMES
-printf '应用已卸载，登录与设置保留在环境中。\n'
+printf 'Приложение удалено. Данные входа и настройки сохранены в среде.\n'

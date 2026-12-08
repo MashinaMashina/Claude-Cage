@@ -40,8 +40,9 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 		case errors.As(err, &inputError):
 			status = http.StatusBadRequest
+			err = inputError.error
 		}
-		http.Error(w, err.Error(), status)
+		writeAppError(w, err, status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -65,7 +66,10 @@ func (s *Server) remoteInput(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errBrowserNotReady) {
 			status = http.StatusConflict
 		}
-		http.Error(w, err.Error(), status)
+		if inputError.error != nil {
+			err = inputError.error
+		}
+		writeAppError(w, err, status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

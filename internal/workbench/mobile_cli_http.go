@@ -74,7 +74,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 	}
 	if !s.isTerminalConversation(view.ID) {
 		if err := s.promoteMobileConversation(r.Context(), view.ID); err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 	}
@@ -82,7 +82,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 	record, err := s.mobileCLI.record(s.profile, view.ID)
 	s.mobileCLI.mu.Unlock()
 	if err != nil {
-		http.Error(w, "无法读取会话", 500)
+		russianHTTPError(w, "Не удалось прочитать сеанс", 500)
 		return
 	}
 	existing := s.recordTerminal(record)
@@ -98,7 +98,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 		launcher := claudeTerminalCommand(s.preferences)
 		s.mu.Unlock()
 		if !sharedCLILauncher(launcher) || record.Launcher != "" && launcher != record.Launcher {
-			http.Error(w, "主机启动命令与原会话不一致，请恢复原配置后重试", 422)
+			russianHTTPError(w, "Команда запуска на компьютере отличается от команды исходного сеанса. Восстановите исходную конфигурацию и повторите попытку", 422)
 			return
 		}
 	}
@@ -112,14 +112,14 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 		mode := "active"
 		if automatic {
 			if err := s.terminals.canStart(); err != nil {
-				http.Error(w, err.Error(), 409)
+				writeAppError(w, err, 409)
 				return
 			}
 			mode = "handoff"
 		}
 		query := map[string]any{"cli_id": record.CLIID, "config": record.GuestConfig, "workspace": record.GuestWorkspace}
 		if err := s.runCLIChannel(r.Context(), mode, query, &state); err != nil {
-			http.Error(w, err.Error(), 503)
+			writeAppError(w, err, 503)
 			return
 		}
 		if state.Error != "" {
@@ -143,7 +143,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 					}
 					resume := resumeChannelRequest(record)
 					if err := s.runCLIChannel(r.Context(), "rpc", resume, &result); err != nil || !result.OK {
-						http.Error(w, "会话恢复暂未完成，请重试", 503)
+						russianHTTPError(w, "Восстановление сеанса ещё не завершилось. Повторите попытку", 503)
 						return
 					}
 				} else {
@@ -153,20 +153,20 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 				jsonReply(w, view)
 				return
 			}
-			http.Error(w, "原会话仍在电脑终端运行，请先退出其中的 Claude Code，再接续同一段历史", 409)
+			russianHTTPError(w, "Исходный сеанс ещё открыт в терминале компьютера. Завершите в нём Claude Code, затем продолжите этот сеанс", 409)
 			return
 		}
 	}
 	terminal, err := s.createTerminal(terminalRequest{Workspace: view.Workspace, Kind: "claude", sharedID: view.ID, requestContext: r.Context()})
 	if err != nil {
-		http.Error(w, err.Error(), 409)
+		writeAppError(w, err, 409)
 		return
 	}
 	view.DesktopTerminalID = terminal.id
 	if automatic {
 		view, err = s.terminalConversationView(r.Context(), view.ID)
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			writeAppError(w, err, 503)
 			return
 		}
 	}
@@ -200,7 +200,7 @@ func (s *Server) continuePausedTerminal(w http.ResponseWriter, r *http.Request, 
 		Error string `json:"error"`
 	}
 	if err := s.runCLIChannel(r.Context(), "continue", query, &result); err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		writeAppError(w, err, http.StatusServiceUnavailable)
 		return
 	}
 	if !result.OK {
@@ -213,7 +213,7 @@ func (s *Server) continuePausedTerminal(w http.ResponseWriter, r *http.Request, 
 	s.invalidateConversationDiscovery()
 	view, err := s.terminalConversationView(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		writeAppError(w, err, http.StatusServiceUnavailable)
 		return
 	}
 	jsonReply(w, view)
@@ -233,17 +233,17 @@ func (s *Server) mobileApprovalResponse(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !mobileID(input.TurnID) || !mobileID(input.ApprovalID) || input.Allow == nil {
-		http.Error(w, "需要本次操作的完整确认", 400)
+		russianHTTPError(w, "Требуется полное подтверждение действия", 400)
 		return
 	}
 	if s.isTerminalConversation(view.ID) {
 		if len(view.Turns) == 0 || view.Turns[len(view.Turns)-1].ID != input.TurnID {
-			http.Error(w, "审批轮次已变化，请重新读取会话", 409)
+			russianHTTPError(w, "Запрос подтверждения изменился. Обновите сеанс", 409)
 			return
 		}
 		result, err := s.terminalConversationAction(r.Context(), view.ID, map[string]any{"action": "approve", "approval_id": input.ApprovalID, "allow": *input.Allow})
 		if err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 		jsonReply(w, result)
@@ -276,12 +276,12 @@ func (s *Server) mobileApprovalResponse(w http.ResponseWriter, r *http.Request) 
 	}
 	m.mu.Unlock()
 	s.account.mu.Unlock()
-	http.Error(w, "这项请求已结束或由其他设备处理，请重新读取会话", 409)
+	russianHTTPError(w, "Запрос завершился или обработан с другого устройства. Обновите сеанс", 409)
 }
 func (s *Server) mobileProjects(w http.ResponseWriter, r *http.Request) {
 	groups, err := s.projectGroups()
 	if err != nil {
-		http.Error(w, "无法读取已授权的项目", 500)
+		russianHTTPError(w, "Не удалось прочитать доступные проекты", 500)
 		return
 	}
 	projects := []map[string]any{}
@@ -298,7 +298,7 @@ func (s *Server) mobileProjects(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	paths, err := s.projectPaths()
 	if err != nil {
-		http.Error(w, "无法读取已授权的项目", 500)
+		russianHTTPError(w, "Не удалось прочитать доступные проекты", 500)
 		return
 	}
 	granted := map[string]bool{}
@@ -308,7 +308,7 @@ func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	archived := r.URL.Query().Get("archived") == "true"
 	sessions, err := s.mobileCLI.summaries(s.profile, granted, archived)
 	if err != nil {
-		http.Error(w, "无法读取主机上的 CLI 会话记录", 500)
+		russianHTTPError(w, "Не удалось прочитать историю сеанса CLI на компьютере", 500)
 		return
 	}
 	var notice string
@@ -317,7 +317,7 @@ func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sessions, err = s.mobileCLI.summaries(s.profile, granted, archived)
 		if err != nil {
-			http.Error(w, "无法读取主机上的 CLI 会话记录", 500)
+			russianHTTPError(w, "Не удалось прочитать историю сеанса CLI на компьютере", 500)
 			return
 		}
 	}
@@ -342,19 +342,19 @@ func (s *Server) mobileNewSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !mobileID(input.ID) || input.Workspace == "" {
-		http.Error(w, "需要项目和有效的创建编号", 400)
+		russianHTTPError(w, "Укажите проект и действительный идентификатор создания сеанса", 400)
 		return
 	}
 	workspace, err := s.projectWorkspace(input.Workspace)
 	if err != nil {
-		http.Error(w, "项目未授权或已不可用", 403)
+		russianHTTPError(w, "Доступ к проекту отсутствует или проект недоступен", 403)
 		return
 	}
 	s.mu.Lock()
 	shared := sharedCLILauncher(claudeTerminalCommand(s.preferences))
 	s.mu.Unlock()
 	if !shared {
-		http.Error(w, "当前启动命令无法连接手机，请在主机使用 claude 或 ccs 配置名", 409)
+		russianHTTPError(w, "Текущая команда запуска не поддерживает связь с телефоном. Используйте claude или имя профиля ccs на компьютере", 409)
 		return
 	}
 	s.account.mu.Lock()
@@ -366,14 +366,14 @@ func (s *Server) mobileNewSession(w http.ResponseWriter, r *http.Request) {
 	view, err := s.mobileCLI.create(s.profile, workspace, input.ID)
 	s.account.mu.Unlock()
 	if err != nil {
-		http.Error(w, "无法创建会话，请检查编号、磁盘和目录权限", 409)
+		russianHTTPError(w, "Не удалось создать сеанс. Проверьте идентификатор, диск и права доступа к каталогу", 409)
 		return
 	}
 	// Older phones do not send shared. The host chooses the common session
 	// implementation, so updating only the computer still fixes new sessions.
 	if len(view.Turns) == 0 {
 		if _, err := s.createTerminal(terminalRequest{Workspace: workspace, Kind: "claude", sharedID: view.ID, requestContext: r.Context()}); err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 		s.mobileCLI.mu.Lock()
@@ -391,14 +391,14 @@ func (s *Server) authorizedMobileSession(w http.ResponseWriter, r *http.Request)
 		return view, false
 	}
 	if view.Archived {
-		http.Error(w, "此会话已归档，请先在设置中的已归档会话撤销归档", http.StatusGone)
+		russianHTTPError(w, "Сеанс в архиве. Восстановите его в разделе «Архив сеансов»", http.StatusGone)
 		return view, false
 	}
 	if terminal {
 		var err error
 		view, err = s.terminalConversationView(r.Context(), view.ID)
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			writeAppError(w, err, 503)
 			return view, false
 		}
 	}
@@ -425,11 +425,11 @@ func (s *Server) authorizedMobileSessionRecord(w http.ResponseWriter, r *http.Re
 		return view, false, false
 	}
 	if err != nil {
-		http.Error(w, "无法读取主机上的 CLI 会话记录", 500)
+		russianHTTPError(w, "Не удалось прочитать историю сеанса CLI на компьютере", 500)
 		return view, false, false
 	}
 	if _, err := s.projectWorkspace(view.Workspace); err != nil {
-		http.Error(w, "项目未授权或已不可用", 403)
+		russianHTTPError(w, "Доступ к проекту отсутствует или проект недоступен", 403)
 		return view, false, false
 	}
 	return view, record.Terminal, true
@@ -442,12 +442,12 @@ func (s *Server) mobileSessionView(w http.ResponseWriter, r *http.Request) {
 	if value := r.URL.Query().Get("after"); value != "" {
 		revision, err := strconv.ParseUint(value, 10, 64)
 		if err != nil {
-			http.Error(w, "会话版本无效", 400)
+			russianHTTPError(w, "Недействительная версия сеанса", 400)
 			return
 		}
 		epoch := r.URL.Query().Get("epoch")
 		if epoch != "" && !mobileID(epoch) {
-			http.Error(w, "服务标识无效", 400)
+			russianHTTPError(w, "Недействительный идентификатор сервиса", 400)
 			return
 		}
 		if revision == view.Revision && (epoch == "" || epoch == view.Generation) {
@@ -470,13 +470,13 @@ func (s *Server) mobileMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !mobileID(input.ID) || strings.TrimSpace(input.Text) == "" || len(input.Text) > mobilePromptLimit || !utf8.ValidString(input.Text) {
-		http.Error(w, "需要有效的发送编号和 32 KiB 以内的消息", 400)
+		russianHTTPError(w, "Нужны действительный идентификатор отправки и сообщение размером до 32 КиБ", 400)
 		return
 	}
 	if s.isTerminalConversation(view.ID) {
 		result, err := s.terminalConversationAction(r.Context(), view.ID, map[string]any{"action": "send", "request_id": input.ID, "text": input.Text})
 		if err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 		jsonReply(w, result)
@@ -485,14 +485,14 @@ func (s *Server) mobileMessage(w http.ResponseWriter, r *http.Request) {
 	result, err := s.submitMobileTurn(r.Context(), view.ID, input.ID, input.Text)
 	if err != nil {
 		if errors.Is(err, errTerminalBusy) {
-			http.Error(w, "主机正在处理其他请求，请保留发送编号重试", http.StatusServiceUnavailable)
+			russianHTTPError(w, "Компьютер обрабатывает другой запрос. При повторной отправке используйте тот же идентификатор", http.StatusServiceUnavailable)
 			return
 		}
 		if errors.Is(err, errMobileLocked) {
-			http.Error(w, err.Error(), http.StatusLocked)
+			writeAppError(w, err, http.StatusLocked)
 			return
 		}
-		http.Error(w, err.Error(), 409)
+		writeAppError(w, err, 409)
 		return
 	}
 	jsonReply(w, result)
@@ -509,13 +509,13 @@ func (s *Server) mobileStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !mobileID(input.ID) {
-		http.Error(w, "执行编号无效", 400)
+		russianHTTPError(w, "Некорректный идентификатор выполнения", 400)
 		return
 	}
 	if s.isTerminalConversation(view.ID) {
 		result, err := s.stopTerminalConversation(r.Context(), view, input.ID)
 		if err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 		jsonReply(w, result)
@@ -530,7 +530,7 @@ func (s *Server) mobileStop(w http.ResponseWriter, r *http.Request) {
 	result, err := s.stopMobileTurn(view.ID, input.ID)
 	s.account.mu.Unlock()
 	if err != nil {
-		http.Error(w, "未找到这次执行", 404)
+		russianHTTPError(w, "Запуск не найден", 404)
 		return
 	}
 	jsonReply(w, result)

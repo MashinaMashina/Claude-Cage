@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/google/uuid"
 )
 
@@ -64,21 +65,21 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Action == "switch" {
 		if !input.Confirm || !mobileID(input.RequestID) || !validCLIUUID(input.SourceID) {
-			http.Error(w, "请确认本次账号接续并提供当前会话标识", 400)
+			russianHTTPError(w, "Подтвердите продолжение работы с аккаунтом и укажите идентификатор текущей сессии.", 400)
 			return
 		}
 		if err := s.switchClaudeAccount(r.Context(), view.ID, input, false); err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 	} else if input.Action == "cancel" {
 		if err := s.cancelClaudeSwitch(r.Context(), view.ID, input.RequestID); err != nil {
-			http.Error(w, err.Error(), 409)
+			writeAppError(w, err, 409)
 			return
 		}
 	} else if input.Action == "policy" {
 		if !validSwitchPolicy(input.Policy) {
-			http.Error(w, "切换授权无效", 400)
+			russianHTTPError(w, "Разрешение на переключение недействительно.", 400)
 			return
 		}
 		if !s.op.TryLock() {
@@ -96,7 +97,7 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 		record, err := s.mobileCLI.record(s.profile, view.ID)
 		if err == nil {
 			if record.Switch != nil && record.Switch.Phase != "completed" {
-				err = errors.New("账号交接中，请等待完成后修改授权")
+				err = usererror.Russian("Дождитесь завершения переключения аккаунта перед изменением разрешений.")
 			} else {
 				record.SwitchPolicy = input.Policy
 				record.changed()
@@ -110,12 +111,12 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if input.Action != "inspect" {
-		http.Error(w, "未知账号操作", 400)
+		russianHTTPError(w, "Неизвестная операция с аккаунтом.", 400)
 		return
 	}
 	if terminal {
 		if _, err := s.terminalConversationView(r.Context(), view.ID); err != nil && input.Action != "inspect" {
-			http.Error(w, err.Error(), 503)
+			writeAppError(w, err, 503)
 			return
 		}
 	}
@@ -188,10 +189,10 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		return nil
 	}
 	if record.Switch != nil && record.Switch.Phase != "completed" && record.Switch.ID != input.RequestID {
-		return errors.New("已有账号交接待恢复，请重试原操作")
+		return usererror.Russian("Предыдущее переключение аккаунта нужно восстановить. Повторите исходную операцию.")
 	}
 	if input.SourceID != record.CLIID && (record.Switch == nil || record.Switch.ID != input.RequestID || record.Switch.Source.CLIID != input.SourceID) {
-		return errors.New("会话账号已变化，请刷新后确认")
+		return usererror.Russian("Аккаунт сессии изменился. Обновите данные перед подтверждением.")
 	}
 	if record.Switch == nil || record.Switch.ID != input.RequestID {
 		if automatic {
@@ -201,10 +202,10 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			}
 			a := list.find(record.Account.ID)
 			if policy != "allow" || record.AccountFailure != "rate_limit" || a == nil {
-				return errors.New("当前会话需要手动确认切换")
+				return usererror.Russian("Для этой сессии переключение нужно подтвердить вручную.")
 			}
 			if _, available := a.headroom(time.Now()); available {
-				return errors.New("尚未确认订阅额度耗尽，保留原账号")
+				return usererror.Russian("Исчерпание лимита подписки не подтверждено. Исходный аккаунт сохранён.")
 			}
 		}
 		found := false
@@ -214,21 +215,21 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			}
 		}
 		if !found {
-			return errors.New("目标账号不可用，请将允许接续的账号设置为同一分组并检查额度")
+			return usererror.Russian("Целевой аккаунт недоступен. Проверьте лимиты и назначьте аккаунтам одну группу продолжения.")
 		}
 		a := list.find(input.Target)
 		selection := claudeSelection{ID: a.ID, GuestID: a.guestID(), Subject: claudeIdentityHash(a.Email, a.Organization)}
 		// Check the official CLI identity before stopping any existing work.
 		status, probeErr := s.probeClaude(ctx, selection.GuestID)
 		if probeErr != nil || status.subject() != selection.Subject {
-			return errors.New("无法确认目标账号登录，请先检查账号状态")
+			return usererror.Russian("Не удалось подтвердить вход в целевой аккаунт. Проверьте состояние аккаунта.")
 		}
 		// Discovered-but-unopened sessions have no live connection; reading
 		// their local history does not require the source account to be signed in.
 		if record.Connection != "" {
 			sourceStatus, sourceErr := s.probeCodeLogin(ctx, record.Account.GuestID, record.Account.ID)
 			if sourceErr != nil || sourceStatus.subject() != record.Account.Subject {
-				return errors.New("原账号身份已改变，请先检查原会话登录")
+				return usererror.Russian("Данные исходного аккаунта изменились. Проверьте вход в исходной сессии.")
 			}
 		}
 		// Check the live owner before creating a durable transfer. The guest
@@ -260,18 +261,18 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			eligible = eligible || option.ID == sw.Target.ID
 		}
 		if !eligible || target == nil || target.guestID() != sw.Target.GuestID || claudeIdentityHash(target.Email, target.Organization) != sw.Target.Subject {
-			return fail(errors.New("目标账号或接续分组已变化，请取消本次交接后重新选择"))
+			return fail(usererror.Russian("Целевой аккаунт или группа продолжения изменились. Отмените переключение и выберите аккаунт снова."))
 		}
 		status, err := s.probeClaude(ctx, sw.Target.GuestID)
 		if err != nil || status.subject() != sw.Target.Subject {
-			return fail(errors.New("目标账号登录已变化，请取消交接后检查账号"))
+			return fail(usererror.Russian("Данные входа в целевой аккаунт изменились. Отмените переключение и проверьте аккаунт."))
 		}
 		var result struct {
 			Transcript string `json:"transcript"`
 			Error      string `json:"error"`
 		}
 		if sw.Source.Config == "" {
-			return fail(errors.New("原会话历史位置未就绪，请刷新会话列表后重试"))
+			return fail(usererror.Russian("История исходной сессии ещё недоступна. Обновите список сессий и повторите попытку."))
 		}
 		query := map[string]any{"cli_id": sw.Source.CLIID, "config": sw.Source.Config, "connection": sw.Connection, "workspace": record.GuestWorkspace, "target_cli_id": sw.TargetID, "switch_id": sw.ID}
 		err = s.runCLIChannel(ctx, "account-switch", query, &result)
@@ -282,7 +283,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			return fail(errors.New(result.Error))
 		}
 		if !strings.HasPrefix(result.Transcript, "/") {
-			return fail(errors.New("原会话历史未确认，未启动目标账号"))
+			return fail(usererror.Russian("История исходной сессии не подтверждена. Целевой аккаунт не запущен."))
 		}
 		if old := s.recordTerminal(record); old != nil {
 			s.terminals.remove(old.id)
@@ -315,7 +316,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		}
 		status, err := s.probeCodeLogin(ctx, record.Account.GuestID, record.Account.ID)
 		if err != nil || status.subject() != record.Account.Subject {
-			return fail(errors.New("目标账号身份无法确认，保留待恢复历史"))
+			return fail(usererror.Russian("Не удалось подтвердить данные целевого аккаунта. История сохранена для восстановления."))
 		}
 		_, err = s.createTerminalLocked(terminalRequest{Workspace: record.Workspace, Kind: "claude", sharedID: id, requestContext: ctx})
 		if err != nil {
@@ -362,7 +363,7 @@ func (s *Server) cancelClaudeSwitch(ctx context.Context, id, requestID string) e
 	}
 	sw := record.Switch
 	if sw.ID != requestID || sw.Phase != "preparing" {
-		return errors.New("目标账号已接管历史，请在当前会话继续")
+		return usererror.Russian("Целевой аккаунт уже получил историю. Продолжите работу в текущей сессии.")
 	}
 	var response struct {
 		OK    bool   `json:"ok"`

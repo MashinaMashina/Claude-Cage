@@ -36,7 +36,7 @@ enum CageProfile {
 }
 
 struct CageUpdateBusy: LocalizedError {
-    var errorDescription: String? { "此安装或配置正由其他 Cage 工作台或更新器使用。请在已打开的工作台更新，或退出后重试 cage update。" }
+    var errorDescription: String? { "Эта установка или конфигурация уже используется другим окном Cage или программой обновления. Обновите Cage в открытом окне либо закройте его и повторите cage update." }
 }
 
 /// All profiles using an installed bundle coordinate on the same kernel locks.
@@ -44,12 +44,12 @@ struct CageUpdateBusy: LocalizedError {
 final class CageUpdateLock {
     private let descriptor: Int32
     private init(fd: Int32, shared: Bool = false) throws {
-        guard fd >= 0 else { throw CageUpdateError("无法访问当前 Cage 安装目录") }
+        guard fd >= 0 else { throw CageUpdateError("Не удалось открыть каталог установленного Cage.") }
         if flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0 {
             let busy = errno == EWOULDBLOCK
             close(fd)
             if busy { throw CageUpdateBusy() }
-            throw CageUpdateError("无法锁定 Cage 更新任务，请检查安装位置后重试。")
+            throw CageUpdateError("Не удалось заблокировать задачу обновления Cage. Проверьте каталог установки и повторите попытку.")
         }
         descriptor = fd
     }
@@ -62,9 +62,9 @@ final class CageUpdateLock {
     // must protect its shared download-resume and install results as well.
     static func profile(_ root: URL, installing: Bool) throws -> CageUpdateLock {
         let size = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
-        guard size > 0 else { throw CageUpdateError("无法访问当前用户的临时目录") }
+        guard size > 0 else { throw CageUpdateError("Не удалось открыть временный каталог текущего пользователя.") }
         var path = [CChar](repeating: 0, count: size)
-        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &path, size) > 0 else { throw CageUpdateError("无法访问当前用户的临时目录") }
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &path, size) > 0 else { throw CageUpdateError("Не удалось открыть временный каталог текущего пользователя.") }
         let name = SHA256.hash(data: Data(root.resolvingSymlinksInPath().standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
         let file = URL(fileURLWithPath: String(cString: path)).appendingPathComponent("cage-update-" + name + (installing ? ".install" : ".download"))
         return try CageUpdateLock(fd: open(file.path, O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600))
@@ -119,12 +119,12 @@ final class CageUpdateValidation {
     init() { completion.enter() }
     func checkCancellation() throws {
         lock.lock(); defer { lock.unlock() }
-        if cancelled { throw CageUpdateError("更新验证已取消") }
+        if cancelled { throw CageUpdateError("Проверка обновления отменена.") }
     }
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
     func start(_ value: Process) throws {
         lock.lock(); defer { lock.unlock() }
-        if cancelled { throw CageUpdateError("更新验证已取消") }
+        if cancelled { throw CageUpdateError("Проверка обновления отменена.") }
         try value.run()
         process = value
     }
@@ -267,14 +267,14 @@ enum CageUpdateFiles {
                 if let restoreOriginal { try restoreOriginal() }
                 else { try restore(backup: backup, target: target, manager: manager) }
             }
-            catch { throw CageUpdateError("安装与自动恢复均未完成，原应用备份已保留：\(detail)") }
-            throw CageUpdateError("安装验证失败，已恢复原应用：\(detail)")
+            catch { throw CageUpdateError("Установка и автоматическое восстановление не завершились. Резервная копия прежней версии сохранена: \(detail)") }
+            throw CageUpdateError("Проверка установки не прошла. Прежняя версия восстановлена: \(detail)")
         }
     }
     static func privateDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CageUpdateError("更新目录无效") }
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CageUpdateError("Недопустимый каталог обновления.") }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
     static func write(_ data: Data, to url: URL) throws {
@@ -307,32 +307,32 @@ enum CageUpdateFiles {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit(); expiration.cancel()
         try validation?.checkCancellation()
-        guard process.terminationStatus == 0, data.count <= 1024 * 1024 else { throw CageUpdateError("本机更新验证未完成，请重试") }
+        guard process.terminationStatus == 0, data.count <= 1024 * 1024 else { throw CageUpdateError("Проверка обновления не завершилась. Повторите попытку.") }
         return data
     }
     static func signingInfo(_ url: URL, bundle: Bool, expectedTeam: String? = nil, currentApp: Bool = false) throws -> String {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
-            throw CageUpdateError(currentApp ? "无法读取当前应用的 Apple 签名" : "无法读取更新应用的 Apple 签名")
+            throw CageUpdateError(currentApp ? "Не удалось прочитать подпись Apple у установленного приложения." : "Не удалось прочитать подпись Apple у обновления.")
         }
         var requirement: SecRequirement?
         let identity = bundle ? " and identifier \"\(cageUpdateBundleID)\"" : ""
         let team = expectedTeam.map { " and certificate leaf[subject.OU] = \"\($0)\"" } ?? ""
         let expression = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists\(identity)\(team)"
-        guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess else { throw CageUpdateError("无法建立发布者签名要求") }
+        guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess else { throw CageUpdateError("Не удалось сформировать требование к подписи издателя.") }
         let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
         let status = SecStaticCodeCheckValidity(code, flags, requirement)
         guard status == errSecSuccess else {
             if currentApp {
-                throw CageUpdateError("当前 macOS 应用没有可验证的 Apple 开发者签名（状态码 \(status)），无法自动安装更新")
+                throw CageUpdateError("У установленного приложения macOS нет проверяемой подписи разработчика Apple (код \(status)). Автоматическое обновление недоступно.")
             }
-            throw CageUpdateError("更新应用的 Apple 签名无效或发布者不匹配（\(url.lastPathComponent)，状态码 \(status)）")
+            throw CageUpdateError("Подпись Apple у обновления недействительна или издатель отличается (файл \(url.lastPathComponent), код \(status)).")
         }
         var information: CFDictionary?
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let info = information as? [String: Any], let actual = info[kSecCodeInfoTeamIdentifier as String] as? String,
-              actual.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else { throw CageUpdateError("当前开发构建没有可验证的发布者，无法自动安装更新") }
-        if let expectedTeam, actual != expectedTeam { throw CageUpdateError("更新应用的发布者不匹配") }
+              actual.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else { throw CageUpdateError("У этой сборки для разработки нет проверяемого издателя. Автоматическое обновление недоступно.") }
+        if let expectedTeam, actual != expectedTeam { throw CageUpdateError("Издатель обновления отличается от ожидаемого.") }
         return actual
     }
     static func isInstalledApplicationsPath(_ url: URL) -> Bool {
@@ -346,21 +346,21 @@ enum CageUpdateFiles {
     static func verifyUnsignedAppIdentity(_ url: URL, version: String? = nil) throws {
         let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true, url.pathExtension == "app" else {
-            throw CageUpdateError("当前应用路径无效，无法自动更新")
+            throw CageUpdateError("Недопустимый путь приложения. Автоматическое обновление недоступно.")
         }
         let plist = url.appendingPathComponent("Contents/Info.plist")
         guard let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any],
               info["CFBundleIdentifier"] as? String == cageUpdateBundleID,
               info["CageClientOnly"] as? Bool != true,
               info["CFBundleExecutable"] as? String == "Cage" else {
-            throw CageUpdateError("当前应用身份不匹配，无法自动切换为官方签名版本")
+            throw CageUpdateError("Идентификатор приложения отличается от ожидаемого. Автоматический переход на официально подписанную версию недоступен.")
         }
         if let version, info["CageVersion"] as? String != version {
-            throw CageUpdateError("原应用版本不匹配")
+            throw CageUpdateError("Версия исходного приложения отличается от ожидаемой.")
         }
         let control = url.appendingPathComponent("Contents/Resources/cage")
         guard FileManager.default.isExecutableFile(atPath: control.path) else {
-            throw CageUpdateError("当前应用缺少必要组件，无法自动更新")
+            throw CageUpdateError("В установленном приложении отсутствует необходимый компонент. Автоматическое обновление недоступно.")
         }
     }
     static func verifyInstalledOriginal(_ url: URL, version: String, team: String, unsignedSource: Bool) throws {
@@ -381,22 +381,22 @@ enum CageUpdateFiles {
     static func verifyApp(_ url: URL, version: String, team: String, gatekeeper: Bool = true, validation: CageUpdateValidation? = nil) throws {
         try validation?.checkCancellation()
         let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard values.isDirectory == true, values.isSymbolicLink != true, url.pathExtension == "app" else { throw CageUpdateError("更新包中缺少有效的 Cage.app") }
+        guard values.isDirectory == true, values.isSymbolicLink != true, url.pathExtension == "app" else { throw CageUpdateError("В пакете обновления нет действительного Cage.app.") }
         let plist = url.appendingPathComponent("Contents/Info.plist")
         guard let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any],
               info["CFBundleIdentifier"] as? String == cageUpdateBundleID,
               info["CageVersion"] as? String == version,
-              info["CFBundleExecutable"] as? String == "Cage" else { throw CageUpdateError("更新包的应用身份或版本不匹配") }
+              info["CFBundleExecutable"] as? String == "Cage" else { throw CageUpdateError("Идентификатор приложения или версия в пакете обновления отличаются от ожидаемых.") }
         if let minimum = info["LSMinimumSystemVersion"] as? String {
             let parts = minimum.split(separator: ".").compactMap { Int($0) }
             guard minimum.range(of: "^[0-9]+(\\.[0-9]+){0,2}$", options: .regularExpression) != nil,
-                  (1...3).contains(parts.count), ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: parts[0], minorVersion: parts.count > 1 ? parts[1] : 0, patchVersion: parts.count > 2 ? parts[2] : 0)) else { throw CageUpdateError("此更新需要更高版本的 macOS") }
+                  (1...3).contains(parts.count), ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: parts[0], minorVersion: parts.count > 1 ? parts[1] : 0, patchVersion: parts.count > 2 ? parts[2] : 0)) else { throw CageUpdateError("Для этого обновления требуется более новая версия macOS.") }
         }
         _ = try signingInfo(url, bundle: true, expectedTeam: team)
         try verifyArchitecture(url.appendingPathComponent("Contents/MacOS/Cage"), validation: validation)
         for name in ["cage", "mihomo", "CageUpdateInstaller"] {
             let nested = url.appendingPathComponent("Contents/Resources/\(name)")
-            guard FileManager.default.fileExists(atPath: nested.path) else { throw CageUpdateError("更新包缺少必要的应用组件") }
+            guard FileManager.default.fileExists(atPath: nested.path) else { throw CageUpdateError("В пакете обновления отсутствует необходимый компонент приложения.") }
             _ = try signingInfo(nested, bundle: false, expectedTeam: team)
         }
         if gatekeeper { _ = try run("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=2", url.path], validation: validation) }
@@ -404,16 +404,16 @@ enum CageUpdateFiles {
     }
     static func validateTree(_ app: URL, validation: CageUpdateValidation? = nil) throws {
         let base = app.resolvingSymlinksInPath().path + "/"
-        guard let items = FileManager.default.enumerator(at: app, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey], options: []) else { throw CageUpdateError("无法检查更新包内容") }
+        guard let items = FileManager.default.enumerator(at: app, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey], options: []) else { throw CageUpdateError("Не удалось проверить содержимое пакета обновления.") }
         var total: Int64 = 0
         var count = 0
         for case let entry as URL in items {
             try validation?.checkCancellation()
             count += 1
-            guard count <= 50000, entry.resolvingSymlinksInPath().path.hasPrefix(base) else { throw CageUpdateError("更新包包含越界文件或过多文件") }
+            guard count <= 50000, entry.resolvingSymlinksInPath().path.hasPrefix(base) else { throw CageUpdateError("В пакете слишком много файлов или есть файлы за пределами каталога пакета.") }
             let values = try entry.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
-            guard total <= 1024 * 1024 * 1024 else { throw CageUpdateError("解包后的应用超过 1 GiB") }
+            guard total <= 1024 * 1024 * 1024 else { throw CageUpdateError("Размер распакованного приложения превышает 1 ГиБ.") }
         }
     }
     static func withMountedImage<T>(archive: URL, directory: URL, validation: CageUpdateValidation? = nil, body: (URL) throws -> T) throws -> T {
@@ -429,7 +429,7 @@ enum CageUpdateFiles {
         return try body(mount)
     }
     static func extract(archive: URL, hash: String, version: String, team: String, directory: URL, validation: CageUpdateValidation? = nil) throws -> URL {
-        guard try digest(archive, validation: validation) == hash else { throw CageUpdateError("安装包下载后发生变化，请重新下载") }
+        guard try digest(archive, validation: validation) == hash else { throw CageUpdateError("Установочный пакет изменился после загрузки. Загрузите его снова.") }
         return try withMountedImage(archive: archive, directory: directory, validation: validation) { mount in
             let source = mount.appendingPathComponent("Cage.app", isDirectory: true)
             try validateTree(source, validation: validation)
@@ -467,7 +467,7 @@ final class CageCLIUpdate {
         do {
             windowLock = try CageUpdateLock(directory: bundle)
             if CageUpdateProcess.hasOtherWindow(bundle) {
-                receive(["phase": "waiting", "message": "此安装的 Cage 工作台已打开。请在工作台更新，或退出后重试 cage update。"])
+                receive(["phase": "waiting", "message": "Рабочее пространство этой установки Cage уже открыто. Запустите обновление в рабочем пространстве либо закройте Cage и повторите cage update."])
                 return
             }
         } catch {
@@ -511,7 +511,7 @@ final class CageCLIUpdate {
                 DispatchQueue.main.async {
                     guard !self.finishing else { return }
                     if authorized && !CageUpdateProcess.hasOtherWindow(self.bundle) { _ = self.updater.handle("complete") }
-                    else { self.receive(["phase": "waiting", "message": authorized ? "Cage 工作台已打开，请在工作台更新或退出后重试。" : "尚未确认安装，原应用已保留。"]) }
+                    else { self.receive(["phase": "waiting", "message": authorized ? "Рабочее пространство Cage уже открыто. Запустите обновление в нём либо закройте Cage и повторите попытку." : "Установка не подтверждена. Прежняя версия сохранена."]) }
                 }
             }
         case "current", "manual", "waiting", "handed_off": finish(code: 0)
@@ -608,7 +608,7 @@ final class CageUpdateProcessMonitor {
 
 /// All transitions for a desktop or terminal update run on the main queue.
 final class CageAppUpdater {
-    private static let unsignedManualMessage = "当前 macOS 应用未签名或签名无法验证，请从官方发布页下载安装包，退出 Cage 后替换原应用；配置、凭据、项目和虚拟机磁盘会保留。"
+    private static let unsignedManualMessage = "У приложения macOS нет проверяемой подписи. Загрузите установочный пакет со страницы официальных выпусков, закройте Cage и замените приложение. Настройки, данные входа, проекты и диск виртуальной машины сохранятся."
     private let bundleURL: URL
     private let root: URL
     private let onChange: ([String: Any]) -> Void
@@ -655,13 +655,13 @@ final class CageAppUpdater {
     func handle(_ operation: String) -> [String: Any] {
         if Bundle(url: bundleURL)?.bundleIdentifier == cageUpdateBundleID + ".intel-macos-test" {
             if state["phase"] as? String != "manual" {
-                change(["phase": "manual", "message": "Intel 测试版通过独立测试包更新。"])
+                change(["phase": "manual", "message": "Для обновления тестовой версии Intel скачайте отдельный тестовый пакет."])
             }
             return state
         }
         if Bundle(url: bundleURL)?.object(forInfoDictionaryKey: "CageClientOnly") as? Bool == true {
             if state["phase"] as? String != "manual" || operation != "status" {
-                change(["phase": "manual", "message": "轻量客户端使用独立安装包更新；连接配置会保留，云端任务不受影响。"])
+                change(["phase": "manual", "message": "Для обновления лёгкого клиента скачайте отдельный установочный пакет. Настройки подключения сохранятся, облачные задачи продолжат работу."])
             }
             return state
         }
@@ -673,7 +673,7 @@ final class CageAppUpdater {
         case "check": if !busy && worker == nil && validationTask == nil && installer == nil && prepared == nil { startDownload(checkOnly: true) }
         case "install":
             if !busy && worker == nil && validationTask == nil && installer == nil {
-                if let prepared { change(["phase": "ready", "message": "更新已下载，请保存工作并手动停止环境后安装", "retryable": true, "officialUpgrade": prepared.unsignedSource]) }
+                if let prepared { change(["phase": "ready", "message": "Обновление загружено. Сохраните работу и вручную остановите среду перед установкой.", "retryable": true, "officialUpgrade": prepared.unsignedSource]) }
                 else { startDownload(checkOnly: false) }
             }
         case "complete":
@@ -684,7 +684,7 @@ final class CageAppUpdater {
                 if let worker { CageUpdateFiles.stop(worker) }
                 validationTask?.cancel()
                 if worker == nil && validationTask == nil && prepared == nil { ownership = nil }
-                change(["phase": prepared == nil ? "available" : "ready", "message": "更新已暂停，可稍后继续", "retryable": true])
+                change(["phase": prepared == nil ? "available" : "ready", "message": "Обновление приостановлено. Его можно продолжить позже.", "retryable": true])
             }
         default: break
         }
@@ -705,7 +705,7 @@ final class CageAppUpdater {
         cancelForTermination()
         guard download != nil || validation != nil || helper != nil || directory != nil else { return false }
         waitingForTermination = true
-        change(["message": "正在取消更新并清理临时文件…"])
+        change(["message": "Отмена обновления и удаление временных файлов…"])
         DispatchQueue.global(qos: .utility).async {
             download?.waitUntilExit()
             validation?.wait()
@@ -727,8 +727,8 @@ final class CageAppUpdater {
             try CageUpdateFiles.privateDirectory(root)
             try CageUpdateFiles.write(data, to: root.appendingPathComponent("launch-\(token).json"))
             launchAcknowledged = true
-            change(["phase": "current", "message": "Cage 已更新至 \(state["currentVersion"] as? String ?? "")"])
-        } catch { failure("更新已安装，但启动确认未能保存") }
+            change(["phase": "current", "message": "Cage обновлён до версии \(state["currentVersion"] as? String ?? "")"])
+        } catch { failure("Обновление установлено, но не удалось сохранить подтверждение запуска.") }
     }
     private func change(_ values: [String: Any]) {
         if values["phase"] as? String == "current" {
@@ -758,7 +758,7 @@ final class CageAppUpdater {
             return
         }
         generation += 1; let operation = generation
-        change(["phase": "checking", "message": "正在检查更新，优先使用主机网络", "receivedBytes": 0, "totalBytes": 0, "retryable": false, "retryAt": ""])
+        change(["phase": "checking", "message": "Проверка обновлений. Сначала используется сеть хоста.", "receivedBytes": 0, "totalBytes": 0, "retryable": false, "retryAt": ""])
         // Signed installs pin strictly to their own Team ID. Eligible unsigned
         // source builds installed under /Applications or ~/Applications may
         // upgrade in-place to the pinned official signed release; all other
@@ -772,7 +772,7 @@ final class CageAppUpdater {
                 let process = Process(); process.executableURL = self.cage; process.arguments = ["app-update", checkOnly || team == nil ? "check" : "download"]
                 let pipe = Pipe(); process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
                 self.worker = process
-                do { try process.run() } catch { self.worker = nil; self.ownership = nil; self.failure("无法启动更新检查，请确认应用组件完整"); return }
+                do { try process.run() } catch { self.worker = nil; self.ownership = nil; self.failure("Не удалось запустить проверку обновлений. Проверьте, что все компоненты приложения установлены."); return }
                 DispatchQueue.global(qos: .utility).async {
                     var pending = Data(); var last: [String: Any]?
                     var lastVisible: [String: Any]?
@@ -816,12 +816,12 @@ final class CageAppUpdater {
                         }
                         self.ownership = nil
                         if process.terminationStatus != 0 {
-                            self.failure(result?["message"] as? String ?? "更新请求未完成，请重试", retryAt: result?["retryAt"] as? String ?? "")
+                            self.failure(result?["message"] as? String ?? "Запрос обновления не завершился. Повторите попытку.", retryAt: result?["retryAt"] as? String ?? "")
                         } else if let final, let phase = final["phase"] as? String,
                                   ["current", "manual", "waiting", "failed"].contains(phase) || (checkOnly && phase == "available") {
                             self.change(final)
                         } else {
-                            self.failure("更新检查未返回完整结果，请重试")
+                            self.failure("Проверка обновлений вернула неполный результат. Повторите попытку.")
                         }
                     }
                 }
@@ -830,17 +830,17 @@ final class CageAppUpdater {
     }
     private func verifyDownload(_ result: [String: Any], operation: Int) {
         guard let path = result["archivePath"] as? String, let hash = result["sha256"] as? String,
-              let version = result["latestVersion"] as? String, hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { failure("下载进程返回了无效安装包"); return }
+              let version = result["latestVersion"] as? String, hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { failure("Загрузка вернула недействительный установочный пакет."); return }
         let archive = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         let downloadDirectory = archive.deletingLastPathComponent()
         guard downloadDirectory.deletingLastPathComponent().path == root.resolvingSymlinksInPath().path,
-              downloadDirectory.lastPathComponent.hasPrefix("download-"), archive.lastPathComponent == "Cage.dmg" else { failure("安装包路径不属于本次私有下载"); return }
+              downloadDirectory.lastPathComponent.hasPrefix("download-"), archive.lastPathComponent == "Cage.dmg" else { failure("Установочный пакет находится вне каталога этой загрузки."); return }
         let keepForRetry = headless && archive.path == CageUpdateFiles.cachedArchive(in: root).path
         let discardDownload = {
             if keepForRetry { CageUpdateFiles.discardCachedArchive(in: self.root) }
             else { try? FileManager.default.removeItem(at: downloadDirectory) }
         }
-        change(["phase": "verifying", "message": "正在验证 Apple 签名和应用内容", "retryable": false])
+        change(["phase": "verifying", "message": "Проверка подписи Apple и содержимого приложения.", "retryable": false])
         let task = CageUpdateValidation()
         validationTask = task
         DispatchQueue.global(qos: .userInitiated).async {
@@ -873,7 +873,7 @@ final class CageAppUpdater {
                     if self.generation != operation { try? FileManager.default.removeItem(at: directory); return }
                     self.prepared = (directory, app, version, team, unsignedSource)
                     if self.validationTask === task { self.validationTask = nil }
-                    self.change(["phase": "ready", "message": "更新已下载，请保存工作并手动停止环境后安装", "retryable": true, "officialUpgrade": unsignedSource])
+                    self.change(["phase": "ready", "message": "Обновление загружено. Сохраните работу и вручную остановите среду перед установкой.", "retryable": true, "officialUpgrade": unsignedSource])
                 }
             } catch {
                 try? FileManager.default.removeItem(at: directory)
@@ -885,10 +885,10 @@ final class CageAppUpdater {
     private func beginInstallation() {
         guard let prepared, installer == nil else { return }
         if CageUpdateProcess.hasOtherWindow(bundleURL) {
-            change(["phase": "waiting", "message": "此安装还有其他 Cage 工作台。请保存工作并退出其他窗口后重试更新。", "retryable": true])
+            change(["phase": "waiting", "message": "У этой установки открыты другие окна Cage. Сохраните работу, закройте их и повторите обновление.", "retryable": true])
             return
         }
-        change(["phase": "installing", "message": "正在准备安装更新", "retryable": false, "officialUpgrade": prepared.unsignedSource])
+        change(["phase": "installing", "message": "Подготовка к установке обновления.", "retryable": false, "officialUpgrade": prepared.unsignedSource])
         let operation = generation
         let task = CageUpdateValidation()
         validationTask = task
@@ -901,12 +901,12 @@ final class CageAppUpdater {
                 if prepared.unsignedSource {
                     guard prepared.team == cageOfficialAppleTeamID,
                           CageUpdateFiles.isInstalledApplicationsPath(self.bundleURL) else {
-                        throw CageUpdateError("请先将 Cage 安装到应用程序目录，再自动切换为官方签名版本")
+                        throw CageUpdateError("Установите Cage в папку «Программы» перед автоматическим переходом на официально подписанную версию.")
                     }
                     try CageUpdateFiles.verifyUnsignedAppIdentity(self.bundleURL)
                 } else {
                     guard !self.bundleURL.path.hasPrefix("/Volumes/"), self.bundleURL.pathExtension == "app" else {
-                        throw CageUpdateError("请先将 Cage 安装到应用程序目录，再自动更新")
+                        throw CageUpdateError("Установите Cage в папку «Программы» перед автоматическим обновлением.")
                     }
                 }
                 do { try CageUpdateFiles.verifyApp(prepared.app, version: prepared.version, team: prepared.team, validation: task) }
@@ -935,13 +935,13 @@ final class CageAppUpdater {
         let process = Process(); process.executableURL = helper; process.arguments = [plan.path]
         let input = Pipe(), output = Pipe(); process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         installer = process; installerInput = input
-        do { try process.run() } catch { installer = nil; installerInput = nil; failure("无法启动安全安装程序"); return }
+        do { try process.run() } catch { installer = nil; installerInput = nil; failure("Не удалось запустить программу безопасной установки."); return }
         DispatchQueue.global(qos: .userInitiated).async {
             let response = CageUpdateFiles.installerReply(from: output.fileHandleForReading)
             DispatchQueue.main.async {
                 guard self.installer === process, !self.waitingForTermination else { return }
                 if response?["status"] as? String == "ready" && (!self.headless || response?["canConfirmCommit"] as? Bool == true) { self.prepareEnvironment() }
-                else { self.abortInstaller(); self.failure(response?["message"] as? String ?? "安全安装准备失败，原应用已保留") }
+                else { self.abortInstaller(); self.failure(response?["message"] as? String ?? "Не удалось подготовить безопасную установку. Прежняя версия сохранена.") }
             }
         }
     }
@@ -951,10 +951,10 @@ final class CageAppUpdater {
             let reply = output.flatMap { CageUpdateFiles.installerReply(from: $0, within: 15) }
             DispatchQueue.main.async {
                 if reply?["status"] as? String == "committed" {
-                    self.change(["phase": "handed_off", "message": "安全安装程序已接手，将启动新版 Cage 核验后完成安装"])
+                    self.change(["phase": "handed_off", "message": "Программа установки приняла управление. Она запустит и проверит новую версию Cage перед завершением установки."])
                     self.quit()
                 } else {
-                    self.failure("安装请求已发送，但未收到安全安装程序接手的确认。请核对安装状态和当前版本。")
+                    self.failure("Запрос установки отправлен, но подтверждение от программы установки не получено. Проверьте состояние установки и текущую версию.")
                 }
             }
         }
@@ -971,7 +971,7 @@ final class CageAppUpdater {
         }
     }
     private func prepareEnvironment() {
-        change(["phase": "installing", "message": "正在确认环境已停止"])
+        change(["phase": "installing", "message": "Проверка остановки среды."])
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let arguments = ["prepare-update", "--json"]
@@ -981,29 +981,29 @@ final class CageAppUpdater {
                 let expiration = DispatchWorkItem { if process.isRunning { process.terminate() } }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 180, execute: expiration)
                 let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit(); expiration.cancel()
-                guard data.count <= 16384, let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CageUpdateError("无法确认环境已停止") }
+                guard data.count <= 16384, let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CageUpdateError("Не удалось подтвердить остановку среды.") }
                 DispatchQueue.main.async {
                     guard !self.waitingForTermination else { return }
                     switch result["status"] as? String {
                     case "prepared" where process.terminationStatus == 0:
-                        guard let installer = self.installer, installer.isRunning, let input = self.installerInput else { self.failure("安装程序已退出，原应用已保留"); self.reconnect(); return }
+                        guard let installer = self.installer, installer.isRunning, let input = self.installerInput else { self.failure("Программа установки завершила работу. Прежняя версия сохранена."); self.reconnect(); return }
                         do {
                             try input.fileHandleForWriting.write(contentsOf: Data("COMMIT\n".utf8))
                             try input.fileHandleForWriting.close()
                             self.installationCommitted = true
                             if self.headless { self.awaitCommitReceipt(from: installer) }
                             else {
-                                self.change(["phase": "installing", "message": "正在安装并重启 Cage"])
+                                self.change(["phase": "installing", "message": "Установка обновления и перезапуск Cage."])
                                 self.quit()
                             }
-                        } catch { self.abortInstaller(); self.failure("无法开始安装，原应用已保留"); self.reconnect() }
+                        } catch { self.abortInstaller(); self.failure("Не удалось начать установку. Прежняя версия сохранена."); self.reconnect() }
                     case "stop_required":
                         self.abortInstaller()
-                        let reason = result["message"] as? String ?? "环境仍在运行"
-                        if self.headless { self.change(["phase": "waiting", "message": reason + "。保存工作后运行 cage stop，再重试 cage update。"]) }
-                        else { self.failure(reason + "。请在工作台停止环境后重试安装") }
+                        let reason = result["message"] as? String ?? "Среда всё ещё работает."
+                        if self.headless { self.change(["phase": "waiting", "message": reason + " Сохраните работу, выполните cage stop и повторите cage update."]) }
+                        else { self.failure(reason + " Остановите среду в рабочем пространстве и повторите установку.") }
                     default:
-                        self.abortInstaller(); self.failure(result["message"] as? String ?? "环境未能安全停止，更新未安装")
+                        self.abortInstaller(); self.failure(result["message"] as? String ?? "Не удалось безопасно остановить среду. Обновление не установлено.")
                     }
                 }
             } catch { DispatchQueue.main.async { self.abortInstaller(); self.failure(error.localizedDescription) } }

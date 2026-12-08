@@ -80,7 +80,7 @@ func (s *Server) claudeDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if json.Unmarshal(b, &state) != nil {
-		http.Error(w, "读取 Claude Desktop 状态失败：环境返回的应用状态格式无效。请更新环境组件；仍失败时导出诊断包。", 502)
+		russianHTTPError(w, "Не удалось прочитать состояние Claude Desktop: среда вернула данные в неверном формате. Обновите компоненты среды. Если ошибка повторится, экспортируйте пакет диагностики.", 502)
 		return
 	}
 	jsonReply(w, state)
@@ -109,7 +109,7 @@ func (s *Server) claudeDesktopAction(w http.ResponseWriter, r *http.Request) {
 			allowed := s.toolsNetworkAllowedLocked()
 			s.mu.Unlock()
 			if !allowed {
-				return errors.New("工作台正在退出，请稍后重试安装")
+				return usererror.Russian("Рабочее пространство закрывается. Повторите установку позже.")
 			}
 			stopMonitor := s.keepNetworkAliveDuringInstall(s.operationContext())
 			defer stopMonitor()
@@ -137,7 +137,7 @@ func (s *Server) updateClaudeDesktop() error {
 	tls12Compat := s.preferences.InstallTLS12Compat
 	s.mu.Unlock()
 	if !allowed {
-		return errors.New("工作台正在退出，请稍后重试安装")
+		return usererror.Russian("Рабочее пространство закрывается. Повторите установку позже.")
 	}
 	stopMonitor := s.keepNetworkAliveDuringInstall(ctx)
 	defer stopMonitor()
@@ -438,7 +438,7 @@ func readDisplaySize(w http.ResponseWriter, r *http.Request) (displaySize, strin
 		return input, "", false
 	}
 	if input.Width < 320 || input.Height < 240 || input.Width > 8192 || input.Height > 8192 || !validDisplayDensity(input.Scale) {
-		http.Error(w, "画面尺寸无效", 400)
+		russianHTTPError(w, "Недопустимый размер окна.", 400)
 		return input, "", false
 	}
 	scale := ""
@@ -468,7 +468,7 @@ func (s *Server) claudeDesktopResize(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	output, err := s.guestQuick(ctx, script)
 	if err != nil {
-		http.Error(w, "Claude Desktop 画面尺寸未能调整", 502)
+		russianHTTPError(w, "Не удалось изменить размер окна Claude Desktop.", 502)
 		return
 	}
 	displayResizeReply(w, input, scale, output)
@@ -531,12 +531,12 @@ fi
 
 func (s *Server) claudeDesktopVNC(w http.ResponseWriter, r *http.Request) {
 	if !s.vmRunning() {
-		http.Error(w, "环境尚未启动", 409)
+		russianHTTPError(w, "Среда ещё не запущена.", 409)
 		return
 	}
 	release, err := s.acquireDesktopView()
 	if err != nil {
-		http.Error(w, "无法恢复 Claude Desktop 画面，请重新连接", http.StatusBadGateway)
+		russianHTTPError(w, "Не удалось восстановить изображение Claude Desktop. Подключитесь снова.", http.StatusBadGateway)
 		return
 	}
 	defer release()

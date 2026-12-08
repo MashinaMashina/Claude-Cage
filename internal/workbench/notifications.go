@@ -92,7 +92,7 @@ func (s *Server) notificationPreferences(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !validNotificationMode(pref.TurnCompletion) || !validNotificationMode(pref.Approval) {
-			http.Error(w, "请选择有效的通知方式。", http.StatusBadRequest)
+			russianHTTPError(w, "Выберите допустимый способ уведомлений.", http.StatusBadRequest)
 			return
 		}
 		if err := writePrivate(path, pref); err != nil {
@@ -259,7 +259,7 @@ func (s *Server) notificationEvents(w http.ResponseWriter, r *http.Request) {
 	// Terminal titles and project names go only to this computer's own desktop
 	// window, never to a browser, phone or remote client view.
 	if !s.hasTrustedView(r) {
-		http.Error(w, "通知仅发送到本机 Cage 窗口", http.StatusForbidden)
+		russianHTTPError(w, "Уведомления отправляются только в локальное окно Cage.", http.StatusForbidden)
 		return
 	}
 	controller := http.NewResponseController(w)

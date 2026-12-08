@@ -87,7 +87,7 @@ func (s *Server) installTailnet() error {
 	cmd.Stdin = reader
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	s.setMessage("正在安装 Tailscale，已有终端和浏览器保持运行…")
+	s.setMessage("Установка Tailscale. Открытые терминалы и браузеры продолжают работать…")
 	if err := cmd.Run(); err != nil {
 		return errors.New("Tailscale 安装未完成，请检查客机连接后重试")
 	}

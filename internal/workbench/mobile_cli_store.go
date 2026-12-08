@@ -14,6 +14,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/google/uuid"
 )
 
@@ -219,7 +220,7 @@ func (m *mobileCLIStore) record(profile, id string) (*mobileRecord, error) {
 		return nil, err
 	}
 	if info.Size() > 4<<20 {
-		return nil, errors.New("CLI 会话记录过大")
+		return nil, usererror.Russian("Запись сессии CLI превышает допустимый размер.")
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -227,7 +228,7 @@ func (m *mobileCLIStore) record(profile, id string) (*mobileRecord, error) {
 	}
 	var record mobileRecord
 	if json.Unmarshal(b, &record) != nil || record.ID != id || !validCLIUUID(record.CLIID) || record.Workspace == "" || record.Turns == nil {
-		return nil, errors.New("CLI 会话记录无效，请从备份恢复")
+		return nil, usererror.Russian("Запись сессии CLI недействительна. Восстановите резервную копию.")
 	}
 	// Older "delete" actions only hid the row and kept the CLI transcript.
 	if record.Deleted && !record.Purged {
@@ -301,10 +302,10 @@ func (m *mobileCLIStore) create(profile, workspace, id string) (mobileSession, e
 	record, err := m.record(profile, id)
 	if err == nil {
 		if record.Deleted || record.Archived {
-			return mobileSession{}, errors.New("此会话已归档或删除，请从已归档会话恢复或新建会话")
+			return mobileSession{}, usererror.Russian("Сессия архивирована или удалена. Восстановите её из архива или создайте новую.")
 		}
 		if record.Workspace != workspace {
-			return mobileSession{}, errors.New("创建请求已用于其他项目")
+			return mobileSession{}, usererror.Russian("Этот запрос на создание уже использовался для другого проекта.")
 		}
 		return record.snapshot(), nil
 	}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // guestSubmissionRoot is the neutral folder inside the workspace environment
@@ -182,7 +183,7 @@ func draftTree(dir string) ([]pluginDraftFileInfo, string, error) {
 // environment holds now, and reports what that copy declares and contains.
 func (s *Server) snapshotDraft(ctx context.Context, id string) (hostbridge.Manifest, []pluginDraftFileInfo, string, error) {
 	if !hostbridge.ValidPluginName(id) {
-		return hostbridge.Manifest{}, nil, "", errors.New("插件名称无效")
+		return hostbridge.Manifest{}, nil, "", usererror.Russian("Недопустимое имя плагина.")
 	}
 	draftSnapshotMu.Lock()
 	defer draftSnapshotMu.Unlock()
@@ -217,17 +218,17 @@ func (s *Server) snapshotDraft(ctx context.Context, id string) (hostbridge.Manif
 // reviewedDraftDir is the review copy of a draft when it still matches digest.
 func (s *Server) reviewedDraftDir(id, digest string) (string, error) {
 	if !hostbridge.ValidPluginName(id) {
-		return "", errors.New("插件名称无效")
+		return "", usererror.Russian("Недопустимое имя плагина.")
 	}
 	draftSnapshotMu.Lock()
 	defer draftSnapshotMu.Unlock()
 	dir := filepath.Join(s.draftReviewDir(), id)
 	if digest == "" {
-		return "", errors.New("请先在待审核草稿中查看这个插件，再安装")
+		return "", usererror.Russian("Откройте плагин в списке черновиков на проверке перед установкой.")
 	}
 	_, current, err := draftTree(dir)
 	if err != nil || current != digest {
-		return "", errors.New("草稿在审核后发生了变化，请刷新待审核草稿并重新查看")
+		return "", usererror.Russian("Черновик изменился после проверки. Обновите список черновиков и просмотрите его снова.")
 	}
 	return dir, nil
 }
@@ -263,7 +264,7 @@ func (s *Server) listSubmittedDrafts(ctx context.Context) ([]pluginDraftSubmissi
 		return nil, true, err
 	}
 	if len(out) > draftListLimit {
-		return nil, true, errors.New("待审核草稿元数据过大")
+		return nil, true, usererror.Russian("Метаданные черновика превышают допустимый размер.")
 	}
 	var subs []pluginDraftSubmission
 	if err := json.Unmarshal(out, &subs); err != nil {
@@ -302,7 +303,7 @@ func listLocalSubmittedDrafts(root string) ([]pluginDraftSubmission, bool, error
 // readReviewedDraftFile reads one file of the copy kept for review.
 func (s *Server) readReviewedDraftFile(id, rel string) ([]byte, error) {
 	if !hostbridge.ValidPluginName(id) || !validDraftRelPath(rel) {
-		return nil, errors.New("无效的草稿或文件路径")
+		return nil, usererror.Russian("Недопустимый черновик или путь к файлу.")
 	}
 	draftSnapshotMu.Lock()
 	defer draftSnapshotMu.Unlock()
@@ -312,14 +313,14 @@ func (s *Server) readReviewedDraftFile(id, rel string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	if info.Size() > draftFileViewLimit {
-		return nil, errors.New("文件超过 256 KB 预览限制")
+		return nil, usererror.Russian("Размер файла превышает предел предпросмотра в 256 КБ.")
 	}
 	return os.ReadFile(full)
 }
 
 func (s *Server) fetchSubmittedDraftToDir(ctx context.Context, id, dstDir string) error {
 	if !hostbridge.ValidPluginName(id) {
-		return errors.New("插件名称无效")
+		return usererror.Russian("Недопустимое имя плагина.")
 	}
 	if s.draftStoreOverride != "" {
 		src := filepath.Join(s.draftStoreOverride, id, "files")
@@ -331,17 +332,17 @@ func (s *Server) fetchSubmittedDraftToDir(ctx context.Context, id, dstDir string
 		"sh -c "+shellQuote(guestTarSubmissionScript)+" sh "+shellQuote(guestSubmissionRoot)+" "+shellQuote(id))
 	out, err := cmd.Output()
 	if err != nil {
-		return errors.New("没有找到该待审核草稿")
+		return usererror.Russian("Черновик на проверке не найден.")
 	}
 	if int64(len(out)) > draftTarLimit {
-		return errors.New("草稿体积超过上限")
+		return usererror.Russian("Размер черновика превышает установленный предел.")
 	}
 	return extractPlainTar(bytes.NewReader(out), dstDir)
 }
 
 func (s *Server) discardSubmittedDraft(ctx context.Context, id string) error {
 	if !hostbridge.ValidPluginName(id) {
-		return errors.New("插件名称无效")
+		return usererror.Russian("Недопустимое имя плагина.")
 	}
 	_ = os.RemoveAll(filepath.Join(s.draftReviewDir(), id))
 	if s.draftStoreOverride != "" {
@@ -357,7 +358,7 @@ func (s *Server) discardSubmittedDraft(ctx context.Context, id string) error {
 func copyPlainTree(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil || info.Mode().Type() != os.ModeDir {
-		return errors.New("没有找到该待审核草稿")
+		return usererror.Russian("Черновик на проверке не найден.")
 	}
 	return filepath.WalkDir(src, func(current string, _ os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -425,7 +426,7 @@ func extractPlainTar(r io.Reader, dst string) error {
 		case tar.TypeReg:
 			files++
 			if files > 2000 || hdr.Size < 0 || total+hdr.Size > 100<<20 {
-				return errors.New("草稿文件数量或体积超过限制")
+				return usererror.Russian("Количество или общий размер файлов черновика превышает установленный предел.")
 			}
 			total += hdr.Size
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -436,7 +437,7 @@ func extractPlainTar(r io.Reader, dst string) error {
 				return err
 			}
 			if int64(len(data)) != hdr.Size {
-				return errors.New("草稿文件大小不一致")
+				return usererror.Russian("Размер файла черновика не совпадает с заявленным.")
 			}
 			mode := os.FileMode(0o644)
 			if hdr.Mode&0o111 != 0 {
@@ -536,11 +537,11 @@ func (s *Server) getHostPluginDrafts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getHostPluginDraftFile(w http.ResponseWriter, r *http.Request) {
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请在受信任的 Cage 窗口查看插件草稿", http.StatusForbidden)
+		russianHTTPError(w, "Откройте черновики плагинов в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "此环境不支持插件草稿", http.StatusConflict)
+		russianHTTPError(w, "Эта среда не поддерживает черновики плагинов.", http.StatusConflict)
 		return
 	}
 	id := r.URL.Query().Get("id")
@@ -601,45 +602,45 @@ func (s *Server) installHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请在受信任的 Cage 窗口安装插件草稿", http.StatusForbidden)
+		russianHTTPError(w, "Установите черновик плагина в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "此环境不支持插件安装", http.StatusConflict)
+		russianHTTPError(w, "Эта среда не поддерживает установку плагинов.", http.StatusConflict)
 		return
 	}
 	if !s.op.TryLock() {
-		http.Error(w, "环境正在执行其他操作，请稍后再试", http.StatusConflict)
+		russianHTTPError(w, "Среда занята другой операцией. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	defer s.op.Unlock()
 
 	if !hostbridge.ValidPluginName(body.ID) {
-		requestError(w, errors.New("插件名称无效"))
+		russianRequestError(w, "Недопустимое имя плагина.")
 		return
 	}
 	if body.Kind != "" && body.Kind != hostbridge.KindGuest && body.Kind != hostbridge.KindHost {
-		requestError(w, errors.New("运行位置必须为 guest 或 host"))
+		russianRequestError(w, "Место запуска должно быть guest или host.")
 		return
 	}
 	exists, _, existingSource, protected := s.existingPluginSource(body.ID)
 	if protected {
-		requestError(w, errors.New("内置核心插件不允许被草稿覆盖"))
+		russianRequestError(w, "Черновик не может заменить встроенный системный плагин.")
 		return
 	}
 	if exists && !body.Replace {
-		requestError(w, errors.New("同名插件已安装，请确认覆盖后再安装"))
+		russianRequestError(w, "Плагин с таким именем уже установлен. Подтвердите его замену перед установкой.")
 		return
 	}
 	if exists && existingSource == "default" && !body.ConfirmOverwrite {
-		requestError(w, errors.New("覆盖默认预装插件需要二次确认"))
+		russianRequestError(w, "Замену предустановленного плагина нужно подтвердить отдельно.")
 		return
 	}
 	// Check if a market plugin shares this name and requires explicit overwrite confirmation.
 	if exists && !body.ConfirmOverwrite {
 		entries, _, _ := s.hostMarketEntries(r.Context(), false)
 		if slices.ContainsFunc(entries, func(e hostbridge.MarketEntry) bool { return e.Name == body.ID }) {
-			requestError(w, errors.New("覆盖来自插件市场的同名插件需要二次确认"))
+			russianRequestError(w, "Замену одноимённого плагина из каталога нужно подтвердить отдельно.")
 			return
 		}
 	}
@@ -668,7 +669,7 @@ func (s *Server) installHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if _, copied, err := draftTree(staging); err != nil || copied != body.Digest {
-		requestError(w, errors.New("草稿在审核后发生了变化，请刷新待审核草稿并重新查看"))
+		russianRequestError(w, "Черновик изменился после проверки. Обновите список и просмотрите черновик повторно.")
 		return
 	}
 	_, manifestBytes, err := hostbridge.ValidateDraftDir(staging, body.ID, body.Kind, "")
@@ -741,11 +742,11 @@ func (s *Server) discardHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !s.hasPluginControlView(r) {
-		http.Error(w, "请在受信任的 Cage 窗口管理插件草稿", http.StatusForbidden)
+		russianHTTPError(w, "Управляйте черновиками плагинов в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if s.clientOnly {
-		http.Error(w, "此环境不支持插件草稿", http.StatusConflict)
+		russianHTTPError(w, "Эта среда не поддерживает черновики плагинов.", http.StatusConflict)
 		return
 	}
 	if err := s.discardSubmittedDraft(r.Context(), body.ID); err != nil {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const vaultDomain = "Cage password vault v1"
@@ -43,7 +44,7 @@ type vaultEnvelope struct {
 func vaultOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "\x00\r\n") || len(raw) > 4096 {
-		return "", errors.New("密码保险箱只支持 HTTPS 网站地址")
+		return "", usererror.Russian("Хранилище паролей поддерживает только адреса HTTPS.")
 	}
 	host := strings.ToLower(u.Host)
 	if u.Port() == "443" {
@@ -76,23 +77,23 @@ func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaul
 	db := vaultData{Entries: []vaultEntry{}, Blocked: []string{}}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		return errors.New("无法读取密码保险箱")
+		return usererror.Russian("Не удалось прочитать хранилище паролей.")
 	}
 	if err == nil {
 		if host.CheckPrivateFile(path) != nil {
-			return errors.New("密码保险箱文件权限不安全")
+			return usererror.Russian("Права доступа к файлу хранилища паролей небезопасны.")
 		}
 		var sealed vaultEnvelope
 		if len(raw) > vaultLimit*2 || json.Unmarshal(raw, &sealed) != nil || sealed.Version != 1 || len(sealed.Nonce) != aead.NonceSize() {
-			return errors.New("密码保险箱损坏，请从备份恢复；现有文件未修改")
+			return usererror.Russian("Хранилище паролей повреждено. Восстановите резервную копию. Существующий файл не изменён.")
 		}
 		plain, err := aead.Open(nil, sealed.Nonce, sealed.Data, []byte(vaultDomain))
 		if err != nil {
-			return errors.New("密码保险箱无法解密；现有文件未修改")
+			return usererror.Russian("Не удалось расшифровать хранилище паролей. Существующий файл не изменён.")
 		}
 		defer clear(plain)
 		if len(plain) > vaultLimit || json.Unmarshal(plain, &db) != nil {
-			return errors.New("密码保险箱内容无效；现有文件未修改")
+			return usererror.Russian("Содержимое хранилища паролей недействительно. Существующий файл не изменён.")
 		}
 	}
 	if err = fn(&db); err != nil {
@@ -110,14 +111,14 @@ func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaul
 	}
 	defer clear(plain)
 	if len(plain) > vaultLimit {
-		return errors.New("密码保险箱已满，请删除不再使用的记录")
+		return usererror.Russian("Хранилище паролей заполнено. Удалите неиспользуемые записи.")
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
 		return err
 	}
 	if err = writePrivate(path, vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(vaultDomain))}); err != nil {
-		return errors.New("密码保险箱未能保存，请检查磁盘空间与权限")
+		return usererror.Russian("Не удалось сохранить хранилище паролей. Проверьте свободное место и права доступа.")
 	}
 	return nil
 }
@@ -129,7 +130,7 @@ func (db *vaultData) save(entry vaultEntry) error {
 	}
 	entry.Origin = origin
 	if len(entry.Username) > 1024 || len(entry.Password) > 8192 || strings.ContainsAny(entry.Username, "\x00\r\n") {
-		return errors.New("账号或密码过长或无效")
+		return usererror.Russian("Имя аккаунта или пароль имеет недопустимую длину либо недопустимое значение.")
 	}
 	index := -1
 	for i, old := range db.Entries {
@@ -137,17 +138,17 @@ func (db *vaultData) save(entry vaultEntry) error {
 			index = i
 		}
 		if old.Origin == origin && old.Username == entry.Username && old.ID != entry.ID {
-			return errors.New("此网站已有同名账号，请编辑已有记录")
+			return usererror.Russian("У сайта уже есть аккаунт с таким именем. Измените существующую запись.")
 		}
 	}
 	if entry.ID != "" && index < 0 {
-		return errors.New("密码记录不存在，请刷新后重试")
+		return usererror.Russian("Запись пароля не найдена. Обновите данные и повторите попытку.")
 	}
 	if index >= 0 && entry.Password == "" {
 		entry.Password = db.Entries[index].Password
 	}
 	if entry.Password == "" {
-		return errors.New("请输入密码")
+		return usererror.Russian("Введите пароль.")
 	}
 	entry.Updated = time.Now().UTC().Format(time.RFC3339)
 	if index >= 0 {
@@ -165,7 +166,7 @@ func (a *localAccount) verifyVaultPassword(password string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.record != nil && a.record.TrustedDevice != "" {
-		return errors.New("查看或复制密码前，请在本机的「设置 → 账户」设置密码")
+		return usererror.Russian("Перед просмотром или копированием пароля задайте пароль в разделе «Настройки → Аккаунт» на этом компьютере.")
 	}
 	if len(a.key) != 32 {
 		return errors.New("请先解锁 Cage")

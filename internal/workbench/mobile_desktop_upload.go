@@ -88,7 +88,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	}
 	p.mu.Unlock()
 	if slot == nil {
-		http.Error(w, "请通过电脑 Cage 的二维码或配对码连接这台主机，再添加图片。", http.StatusForbidden)
+		russianHTTPError(w, "Сначала подключитесь к компьютеру по QR-коду или коду сопряжения в Cage, затем добавьте изображение.", http.StatusForbidden)
 		return
 	}
 	epoch, _ := r.Context().Value(accountEpochKey{}).(context.Context)
@@ -98,7 +98,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	}
 	sessionID := r.PathValue("id")
 	if !mobileID(sessionID) {
-		http.Error(w, "手机会话编号无效", http.StatusBadRequest)
+		russianHTTPError(w, "Некорректный номер мобильного сеанса", http.StatusBadRequest)
 		return
 	}
 	var req mobileDesktopUploadRequest
@@ -106,24 +106,24 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.Op != "start" && req.Op != "chunk" && req.Op != "finish" && req.Op != "cancel" {
-		http.Error(w, "图片上传操作无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимое действие при загрузке изображения", http.StatusBadRequest)
 		return
 	}
 
 	state.op.Lock()
 	defer state.op.Unlock()
 	if r.Context().Err() != nil || room.Err() != nil || epoch.Err() != nil {
-		http.Error(w, "Claude Desktop 授权已结束", http.StatusForbidden)
+		russianHTTPError(w, "Срок действия разрешения для Claude Desktop истёк", http.StatusForbidden)
 		return
 	}
 	b := state.session
 	if b == nil || b.ctx.Err() != nil || b.id != sessionID {
-		http.Error(w, "Claude Desktop 会话已结束，请重新打开", http.StatusGone)
+		russianHTTPError(w, "Сеанс Claude Desktop завершён. Откройте его снова", http.StatusGone)
 		return
 	}
 	if !s.phoneSurfaceNetwork(r.Context()) {
 		s.retirePhoneSurfaceState(state, phoneDesktop, b)
-		http.Error(w, "请在电脑启动 Cage，并确保网络检查已放行。", http.StatusConflict)
+		russianHTTPError(w, "Запустите Cage на компьютере и убедитесь, что проверка сети разрешила доступ в интернет.", http.StatusConflict)
 		return
 	}
 	if b.uploads == nil {
@@ -137,11 +137,11 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	switch req.Op {
 	case "start":
 		if req.Size <= 0 || req.Size > maxImageBytes {
-			http.Error(w, "图片大小无效，单张图片不能超过 20 MB", http.StatusBadRequest)
+			russianHTTPError(w, "Недопустимый размер изображения. Лимит на файл составляет 20 МБ", http.StatusBadRequest)
 			return
 		}
 		if len(b.uploads) >= maxMobileDesktopUploads {
-			http.Error(w, "同时上传的图片数量已达上限，请等待当前上传完成", http.StatusTooManyRequests)
+			russianHTTPError(w, "Слишком много одновременных загрузок. Дождитесь завершения текущих", http.StatusTooManyRequests)
 			return
 		}
 		startCtx, startCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -150,13 +150,13 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		result, err := s.desktopUploadGuestFiles(startCtx, http.MethodPost, "/start", bytes.NewReader(body), "")
 		transfer, _ := result["id"].(string)
 		if err != nil || !browserFileID.MatchString(transfer) {
-			http.Error(w, "图片接收位置尚未聚焦，请先点击对话输入框后再添加图片", http.StatusConflict)
+			russianHTTPError(w, "Нажмите на поле ввода сообщения, затем добавьте изображение", http.StatusConflict)
 			return
 		}
 		tmp, err := os.CreateTemp("", "cage-mobile-img-*")
 		if err != nil {
 			s.cancelDesktopUploadTransfer(transfer)
-			http.Error(w, "无法准备图片临时缓冲，请稍后重试", http.StatusInternalServerError)
+			russianHTTPError(w, "Не удалось подготовить временное хранилище для изображения. Попробуйте позже", http.StatusInternalServerError)
 			return
 		}
 		_ = tmp.Chmod(0o600)
@@ -177,23 +177,23 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	case "chunk":
 		up := b.uploads[req.UploadID]
 		if up == nil {
-			http.Error(w, "图片上传会话不存在或已结束，请重试", http.StatusGone)
+			russianHTTPError(w, "Загрузка изображения завершилась или больше недоступна. Попробуйте ещё раз", http.StatusGone)
 			return
 		}
 		if req.Offset != up.written {
-			http.Error(w, "图片分片顺序不匹配，请重试", http.StatusConflict)
+			russianHTTPError(w, "Части изображения пришли в неверном порядке. Попробуйте ещё раз", http.StatusConflict)
 			return
 		}
 		raw, err := base64.StdEncoding.Strict().DecodeString(req.Data)
 		if err != nil || len(raw) == 0 || len(raw) > mobileDesktopUploadMaxChunk || up.written+int64(len(raw)) > up.expectedSize {
-			http.Error(w, "图片分片数据无效或超出声明大小", http.StatusBadRequest)
+			russianHTTPError(w, "Часть изображения повреждена или превышает заявленный размер", http.StatusBadRequest)
 			return
 		}
 		if _, err := up.file.Write(raw); err != nil {
 			delete(b.uploads, up.id)
 			up.closeAndRemove()
 			s.cancelDesktopUploadTransfer(up.transfer)
-			http.Error(w, "写入图片缓冲失败，请重试", http.StatusInternalServerError)
+			russianHTTPError(w, "Не удалось временно сохранить изображение. Попробуйте ещё раз", http.StatusInternalServerError)
 			return
 		}
 		up.written += int64(len(raw))
@@ -214,7 +214,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	case "finish":
 		up := b.uploads[req.UploadID]
 		if up == nil {
-			http.Error(w, "图片上传会话不存在或已结束，请重试", http.StatusGone)
+			russianHTTPError(w, "Загрузка изображения завершилась или больше недоступна. Попробуйте ещё раз", http.StatusGone)
 			return
 		}
 		delete(b.uploads, up.id)
@@ -234,13 +234,13 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		}()
 		if written != expected {
 			s.cancelDesktopUploadTransfer(transfer)
-			http.Error(w, "图片未完整收到，请重试", http.StatusBadRequest)
+			russianHTTPError(w, "Изображение получено не полностью. Попробуйте ещё раз", http.StatusBadRequest)
 			return
 		}
 		raw, err := os.ReadFile(tempPath)
 		if err != nil {
 			s.cancelDesktopUploadTransfer(transfer)
-			http.Error(w, "读取暂存图片失败，请重试", http.StatusInternalServerError)
+			russianHTTPError(w, "Не удалось прочитать временно сохранённое изображение. Попробуйте ещё раз", http.StatusInternalServerError)
 			return
 		}
 		clean, err := validateInputImage(raw)
@@ -253,13 +253,13 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		defer deliverCancel()
 		if _, err := s.desktopUploadGuestFiles(deliverCtx, http.MethodPost, "/upload?id="+transfer, bytes.NewReader(clean), "image.png"); err != nil {
 			s.cancelDesktopUploadTransfer(transfer)
-			http.Error(w, "图片未能传给远程桌面，请重试", http.StatusBadGateway)
+			russianHTTPError(w, "Не удалось передать изображение на удалённый рабочий стол. Попробуйте ещё раз", http.StatusBadGateway)
 			return
 		}
 		body, _ := json.Marshal(map[string]string{"id": transfer})
 		if _, err := s.desktopUploadGuestFiles(deliverCtx, http.MethodPost, "/finish-image", bytes.NewReader(body), ""); err != nil {
 			s.cancelDesktopUploadTransfer(transfer)
-			http.Error(w, "图片未能添加到当前对话，请确认输入框已聚焦后重试", http.StatusConflict)
+			russianHTTPError(w, "Не удалось добавить изображение. Нажмите на поле ввода сообщения и попробуйте ещё раз", http.StatusConflict)
 			return
 		}
 		jsonReply(w, map[string]bool{"ok": true})

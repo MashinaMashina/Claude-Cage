@@ -42,6 +42,33 @@ const deviceValueMessages = [
 
 const memorySnapshot = "本次瞬时采样：可用物理内存 {0}，系统提交余量（提交上限减已提交量）{1}";
 
+const hostExitSampleFailure = "宿主出口采样失败，外网已暂停：{0}";
+const proxyHandshakeTimeout = "与代理节点握手失败：已向{0}发出握手，但没有等到应答，隧道未建立";
+const exitProbeServiceDetail = "{0}：{1}";
+const selectedProxyExitLookup = "通过所选代理查询出口 IP";
+const exitProbeService = /(?:主检测服务|IP 直连检测服务|(?:AWS|Akamai|ipify|GeoJS) 备用服务)/;
+const exitProbeServicePattern = new RegExp("^(" + exitProbeService.source + ")：([\\s\\S]+)$");
+const exitProbeServiceSeparator = new RegExp("；(?=" + exitProbeService.source + "：)");
+const proxyNode = /(代理节点|所选代理节点|代理链中的中转节点|代理链中的最终出口节点)/;
+const quotedValue = '"(?:[^"\\\\]|\\\\.)*"';
+const browserMismatch = new RegExp("^([^（]+)不一致（期望 (" + quotedValue + "|Linux)，实际 (" + quotedValue + ")）$");
+const proxyFailures = [
+  ["与代理节点握手失败：已向", "发出握手，但没有等到应答，隧道未建立", proxyHandshakeTimeout],
+  ["解析代理节点地址失败：", "的域名没有解析到地址", "解析代理节点地址失败：{0}的域名没有解析到地址"],
+  ["连接代理节点失败：", "拒绝了连接，它的端口没有开放", "连接代理节点失败：{0}拒绝了连接，它的端口没有开放"],
+  ["与代理节点握手失败：", "的证书没有通过验证，隧道未建立", "与代理节点握手失败：{0}的证书没有通过验证，隧道未建立"],
+].map(([prefix, suffix, key]) => [
+  new RegExp("^" + prefix + proxyNode.source + suffix + "([。；][\\s\\S]*)?$"),
+  key,
+]);
+
+const browserSettingsLabels = ["时区", "语言", "系统标识"];
+const browserSettingsFailure = "浏览器配置检查未通过：{0}";
+const browserSettingsMismatch = "{0}不一致（期望 {1}，实际 {2}）";
+const exitProbeHTTPFailure = "查询出口 IP 失败：检测服务返回 HTTP {0}";
+const proxyHandshakeTimeoutAdvice = "Hysteria2、TUIC 等基于 UDP 的节点，请确认本机网络和该节点端口放行 UDP；未设置 client-fingerprint 的 TLS 或 gRPC 节点，可在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用；也可切换节点。外网保持关闭。";
+const tlsTimeoutAdvice = "所选代理链路在 TLS 握手阶段超时，可尝试在“设置 → 网络与代理”开启“TLS ClientHello 分段传输兼容模式”；若使用未设置 client-fingerprint 的 VMess/VLESS/Trojan 等 TLS/gRPC 节点，也可尝试在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用，或切换节点；外网保持关闭。";
+
 // Codes of the browser's SSH connection failures (internal/workbench/
 // browser_ssh.go). Each is translated once as a whole message, whatever
 // operation failed; see the coded failure rule in localizeBackendMessage.
@@ -432,6 +459,69 @@ function localizeSkippedDetail(item, localize) {
   return translateTemplate(localize, "第 {0} 个节点 {1}：{2}", match[1], name, reason) ?? item;
 }
 
+function localizeProbeDetails(details, localize) {
+  const advice = [proxyHandshakeTimeoutAdvice, tlsTimeoutAdvice]
+    .find(text => details.endsWith("。" + text));
+  const results = advice ? details.slice(0, -advice.length - 1) : details;
+  const services = results.split(exitProbeServiceSeparator);
+  if (advice) services.push(advice);
+  return services.map(detail => localizeBackendMessage(detail, localize)).join(" ");
+}
+
+function localizeNetworkMessage(trimmed, localize) {
+  let m;
+  if ((m = trimmed.match(/^(.*)（代码 (node\.[a-z0-9.-]+)）$/s))) {
+    const body = localizeBackendMessage(m[1], localize);
+    if (body !== m[1]) return body + " (" + m[2] + ")";
+  }
+  if ((m = trimmed.match(/^宿主出口采样失败，外网已暂停：([\s\S]+)$/))) {
+    return translateTemplate(localize, hostExitSampleFailure, localizeBackendMessage(m[1], localize)) ?? trimmed;
+  }
+  for (const [pattern, key] of proxyFailures) {
+    const match = trimmed.match(pattern);
+    if (!match) continue;
+    const reason = translateTemplate(localize, key, localize(match[1]));
+    if (!reason) return trimmed;
+    const details = match[2]?.slice(1);
+    return details ? reason + " " + localizeProbeDetails(details, localize) : reason;
+  }
+  if ((m = trimmed.match(exitProbeServicePattern))) {
+    const provider = m[1].match(/^(\S+) 备用服务$/);
+    const service = provider ? localize("{0} 备用服务", provider[1]) : localize(m[1]);
+    // The gate can truncate the lookup label while leaving the service name intact.
+    const lookup = localize(selectedProxyExitLookup);
+    const detail = lookup !== selectedProxyExitLookup && selectedProxyExitLookup.startsWith(m[2])
+      ? lookup
+      : localizeBackendMessage(m[2], localize);
+    return localize(exitProbeServiceDetail, service, detail);
+  }
+  if ((m = trimmed.match(/^(TLS 握手超时|实时出口采样超时)失败：([\s\S]+)$/))) {
+    const title = localize(m[1]);
+    return title === m[1] ? trimmed : localize(exitProbeServiceDetail, title, localizeProbeDetails(m[2], localize));
+  }
+  if ((m = trimmed.match(/^通过所选代理查询出口 IP失败：([^。]+)(?:。([\s\S]*))?$/))) {
+    const action = localize(selectedProxyExitLookup);
+    const reason = localizeBackendMessage(m[1], localize);
+    const next = m[2] ? localizeBackendMessage(m[2], localize) : "";
+    return (next
+      ? translateTemplate(localize, "{0}失败：{1}。{2}", action, reason, next)
+      : translateTemplate(localize, "{0}失败：{1}。", action, reason)) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^查询出口 IP 失败：检测服务返回 HTTP (\d{3})(?:。([\s\S]*))?$/))) {
+    const failure = translateTemplate(localize, exitProbeHTTPFailure, m[1]);
+    if (!failure) return trimmed;
+    return m[2] ? failure + " " + localizeBackendMessage(m[2], localize) : failure;
+  }
+  if ((m = trimmed.match(/^浏览器配置检查未通过：([\s\S]+)$/))) {
+    const details = m[1].split("；").map(item => {
+      const mismatch = item.match(browserMismatch);
+      if (!mismatch || !browserSettingsLabels.includes(mismatch[1])) return item;
+      return translateTemplate(localize, browserSettingsMismatch, localize(mismatch[1]), mismatch[2], mismatch[3]) ?? item;
+    });
+    return translateTemplate(localize, browserSettingsFailure, details.join(" · ")) ?? trimmed;
+  }
+}
+
 export function localizeBackendMessage(message, localize = translate) {
   if (typeof message !== "string" || !message) return message || "";
   const trimmed = message.trim();
@@ -445,6 +535,11 @@ export function localizeBackendMessage(message, localize = translate) {
   }
   for (const [prefix, key] of deviceValueMessages) {
     if (trimmed.startsWith(prefix)) return translateTemplate(localize, key, trimmed.slice(prefix.length)) ?? trimmed;
+  }
+
+  if (localize(hostExitSampleFailure) !== hostExitSampleFailure) {
+    const networkMessage = localizeNetworkMessage(trimmed, localize);
+    if (networkMessage !== undefined) return networkMessage;
   }
 
   let m;

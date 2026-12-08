@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed cache_maintenance.py
@@ -86,7 +87,7 @@ func (care *cacheMaintenance) selection(id string, ids []string, run string, now
 			}
 		}
 		if selected == nil || selected.State != "ready" || selected.Fingerprint == "" || seen[id] {
-			return nil, errors.New("缓存选择不属于当前可清理清单，请重新盘点")
+			return nil, usererror.Russian("Выбранный кеш отсутствует в текущем списке очистки. Повторите инвентаризацию.")
 		}
 		seen[id] = true
 		items = append(items, map[string]string{"id": id, "fingerprint": selected.Fingerprint})
@@ -103,7 +104,7 @@ func (s *Server) cacheMaintenanceAction(care *cacheMaintenance, action string, w
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "缓存操作请求无效", http.StatusBadRequest)
+		russianHTTPError(w, "Недопустимый запрос операции с кешем.", http.StatusBadRequest)
 		return
 	}
 	if !s.op.TryLock() {
@@ -112,13 +113,13 @@ func (s *Server) cacheMaintenanceAction(care *cacheMaintenance, action string, w
 	}
 	defer s.op.Unlock()
 	if !care.mu.TryLock() {
-		http.Error(w, "缓存维护正在进行，请稍后重试", http.StatusConflict)
+		russianHTTPError(w, "Обслуживание кеша уже идёт. Повторите попытку позже.", http.StatusConflict)
 		return
 	}
 	defer care.mu.Unlock()
 	run, ready := s.cacheMaintenanceRun()
 	if !ready {
-		http.Error(w, "请先启动当前环境；缓存维护只处理该环境内的数据", http.StatusConflict)
+		russianHTTPError(w, "Сначала запустите текущую среду. Обслуживание кеша затрагивает только её данные.", http.StatusConflict)
 		return
 	}
 	request := map[string]any{"action": action}
@@ -129,14 +130,14 @@ func (s *Server) cacheMaintenanceAction(care *cacheMaintenance, action string, w
 		var err error
 		request, err = care.selection(input.PlanID, input.Items, run, time.Now())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeAppError(w, err, http.StatusConflict)
 			return
 		}
 		// A cancelled or uncertain mutation must never be replayed from this plan.
 		care.plan.PlanID = ""
 	} else if action == "restore" {
 		if len(input.Batch) != 32 || strings.Trim(input.Batch, "0123456789abcdef") != "" {
-			http.Error(w, "恢复批次无效", http.StatusBadRequest)
+			russianHTTPError(w, "Недопустимый набор данных для восстановления.", http.StatusBadRequest)
 			return
 		}
 		request["batch"] = input.Batch
@@ -146,7 +147,7 @@ func (s *Server) cacheMaintenanceAction(care *cacheMaintenance, action string, w
 	defer cancel()
 	data, err := care.execute(ctx, request)
 	if err != nil {
-		requestError(w, errors.New("缓存操作未返回完整结果，请重新盘点；原数据与恢复副本均保留"))
+		russianRequestError(w, "Операция с кешем вернула неполный результат. Повторите инвентаризацию. Исходные данные и резервные копии сохранены.")
 		return
 	}
 	var status struct {
@@ -154,13 +155,13 @@ func (s *Server) cacheMaintenanceAction(care *cacheMaintenance, action string, w
 		Error   string `json:"error"`
 	}
 	if json.Unmarshal(data, &status) != nil || status.Version != 1 || status.Error != "" {
-		http.Error(w, "缓存状态已变化或无法完整核对，请重新盘点；已有数据与恢复副本均保留", http.StatusConflict)
+		russianHTTPError(w, "Состояние кеша изменилось или его не удалось полностью проверить. Повторите инвентаризацию. Данные и резервные копии сохранены.", http.StatusConflict)
 		return
 	}
 	if action == "inspect" {
 		var inventory cacheInventory
 		if json.Unmarshal(data, &inventory) != nil || inventory.Scope == "" || len(inventory.Items) > 110 {
-			requestError(w, errors.New("缓存盘点返回无效结果"))
+			russianRequestError(w, "Инвентаризация кеша вернула недопустимый результат.")
 			return
 		}
 		inventory.PlanID = randomToken()

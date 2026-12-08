@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -11,6 +10,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
@@ -29,7 +29,7 @@ func (s *Server) linuxPathHasPrefix(path, prefix string) bool {
 
 func (s *Server) guestProfileOptions(w http.ResponseWriter, r *http.Request) {
 	if !s.hasTrustedView(r) {
-		http.Error(w, "请在已信任的 Cage 窗口配置客机", http.StatusForbidden)
+		russianHTTPError(w, "Настройте гостевую систему в доверенном окне Cage.", http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -88,7 +88,7 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 			return err
 		}
 		if options.GPUBackend == "virgl" && (runtime.GOOS != "linux" || containerenv.Configured(s.profile)) {
-			return errors.New("VirGL 目前仅支持 Linux 主机上的 QEMU 客机")
+			return usererror.Russian("VirGL пока поддерживается только в гостевых системах QEMU на хосте Linux.")
 		}
 	}
 	p, err := guestprofile.Load(s.profile)
@@ -100,7 +100,7 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 			return fmt.Errorf("已保存的配置与所选系统不兼容，请继续安装原系统或创建独立环境：%w", err)
 		}
 		if options != nil && !options.Matches(p.Options) {
-			return errors.New("创建配置已保存，请继续原安装；已有账户和磁盘不会被改名")
+			return usererror.Russian("Конфигурация создания сохранена. Продолжите текущую установку. Имена существующих аккаунтов и дисков сохранятся.")
 		}
 		return nil
 	}
@@ -110,7 +110,7 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 	}
 	if exists {
 		if options != nil {
-			return errors.New("已有环境不能直接更换创建配置，请创建独立环境")
+			return usererror.Russian("Нельзя изменить конфигурацию создания существующей среды. Создайте отдельную среду.")
 		}
 		return nil
 	}

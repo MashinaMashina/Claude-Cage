@@ -20,6 +20,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/http/httpguts"
@@ -303,17 +304,17 @@ func (s *Server) reattachClientPluginBridge(bridge *hostbridge.Bridge) {
 // that exposes selected client-side host plugins to the remote Claude bridge.
 func (s *Server) remoteClientPluginBridge(w http.ResponseWriter, r *http.Request) {
 	if !s.hasRemoteDesktopView(r) {
-		http.Error(w, "需要远程桌面客户端身份", http.StatusForbidden)
+		russianHTTPError(w, "Требуется подключение от клиента удалённого рабочего стола.", http.StatusForbidden)
 		return
 	}
 	if !httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade") ||
 		!strings.EqualFold(r.Header.Get("Upgrade"), remotePluginBridgeProtocol) {
-		http.Error(w, "需要升级到反向插件通道", http.StatusUpgradeRequired)
+		russianHTTPError(w, "Требуется переключение на обратный канал плагинов.", http.StatusUpgradeRequired)
 		return
 	}
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		http.Error(w, "无法建立反向插件通道", http.StatusInternalServerError)
+		russianHTTPError(w, "Не удалось установить обратный канал плагинов.", http.StatusInternalServerError)
 		return
 	}
 	if _, err := io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+remotePluginBridgeProtocol+"\r\n\r\n"); err != nil {
@@ -520,7 +521,7 @@ func (m *clientPluginBridgeManager) pluginEnv(manifest hostbridge.Manifest) ([]s
 	for _, item := range manifest.Contributes.Settings {
 		if item.Type == hostbridge.SettingSecret {
 			if item.Required {
-				return nil, errors.New("需要密钥设置的本机插件暂不支持反向共享给远程主机")
+				return nil, usererror.Russian("Локальные плагины, которым требуются секреты, пока нельзя предоставить удалённому компьютеру.")
 			}
 			continue
 		}
@@ -573,10 +574,10 @@ func (m *clientPluginBridgeManager) localApprove(manifest hostbridge.Manifest) f
 
 func (m *clientPluginBridgeManager) setShared(ctx context.Context, name string, shared bool) (clientBridgeStatus, error) {
 	if !m.session.Manifest.Capabilities["client_plugin_bridge"] {
-		return m.snapshot(), errors.New("此远程 Cage 尚不支持本机插件反向桥接")
+		return m.snapshot(), usererror.Russian("Этот удалённый экземпляр Cage пока не поддерживает обратное подключение локальных плагинов.")
 	}
 	if !hostbridge.ValidPluginName(name) {
-		return m.snapshot(), errors.New("插件名称无效")
+		return m.snapshot(), usererror.Russian("Недопустимое имя плагина.")
 	}
 	if !shared {
 		m.mu.Lock()
@@ -602,19 +603,19 @@ func (m *clientPluginBridgeManager) setShared(ctx context.Context, name string, 
 	dir := filepath.Join(m.pluginsDir(), name)
 	manifest, err := hostbridge.LoadManifest(dir)
 	if err != nil || manifest.Name != name {
-		return m.snapshot(), errors.New("本机没有找到这个插件")
+		return m.snapshot(), usererror.Russian("Плагин не найден на локальном компьютере.")
 	}
 	if manifest.Kind != hostbridge.KindHost {
-		return m.snapshot(), errors.New("只有本机插件需要反向桥接；环境内插件会自动同步到远程")
+		return m.snapshot(), usererror.Russian("Обратное подключение нужно только для локальных плагинов. Плагины внутри среды синхронизируются с удалённым компьютером автоматически.")
 	}
 	if !manifest.Supported() || manifest.Unavailable(version.Version, true) != "" {
-		return m.snapshot(), errors.New("这个插件不支持当前本机系统或版本")
+		return m.snapshot(), usererror.Russian("Плагин не поддерживает локальную систему или её версию.")
 	}
 	if len(manifest.ServerCommand()) == 0 {
-		return m.snapshot(), errors.New("这个插件没有提供可供 Claude 调用的 MCP 工具")
+		return m.snapshot(), usererror.Russian("Плагин не предоставляет инструментов MCP для Claude.")
 	}
 	if hostbridge.CommandUsesProjectDir(manifest.ServerCommand()) {
-		return m.snapshot(), errors.New("依赖本机当前项目目录的插件暂不支持反向桥接")
+		return m.snapshot(), usererror.Russian("Плагины, которым нужен текущий каталог локального проекта, пока нельзя подключить через обратный канал.")
 	}
 
 	m.mu.Lock()
@@ -647,7 +648,7 @@ func (m *clientPluginBridgeManager) setShared(ctx context.Context, name string, 
 		if m.ctx.Err() != nil || !m.shared[name] {
 			m.mu.Unlock()
 			ext.Close()
-			return m.snapshot(), errors.New("远程连接已变化")
+			return m.snapshot(), usererror.Russian("Удалённое подключение изменилось.")
 		}
 		m.running[name] = ext
 		m.mu.Unlock()
@@ -698,13 +699,13 @@ func (m *clientPluginBridgeManager) ensureStream(ctx context.Context) error {
 	req.Header.Set("Upgrade", remotePluginBridgeProtocol)
 	res, err := m.session.Transport.RoundTrip(req)
 	if err != nil {
-		return errors.New("无法建立本机插件反向通道")
+		return usererror.Russian("Не удалось создать обратный канал локальных плагинов.")
 	}
 	stream, ok := res.Body.(io.ReadWriteCloser)
 	if res.StatusCode != http.StatusSwitchingProtocols || !ok || !strings.EqualFold(res.Header.Get("Upgrade"), remotePluginBridgeProtocol) {
 		res.Body.Close()
 		if res.StatusCode == http.StatusLocked {
-			return errors.New("请先解锁远程 Cage 账户，再共享本机插件")
+			return usererror.Russian("Разблокируйте аккаунт в удалённом Cage перед предоставлением доступа к локальным плагинам.")
 		}
 		return fmt.Errorf("远程服务未接受反向桥接（HTTP %d）", res.StatusCode)
 	}
@@ -714,7 +715,7 @@ func (m *clientPluginBridgeManager) ensureStream(ctx context.Context) error {
 	if m.ctx.Err() != nil {
 		m.mu.Unlock()
 		_ = stream.Close()
-		return errors.New("远程连接已断开")
+		return usererror.Russian("Удалённое подключение прервано.")
 	}
 	oldStream := m.stream
 	m.stream = stream
@@ -768,7 +769,7 @@ func (m *clientPluginBridgeManager) pushRegistration() error {
 	}
 	m.mu.Unlock()
 	if stream == nil {
-		return errors.New("反向插件通道未连接")
+		return usererror.Russian("Обратный канал плагинов не подключён.")
 	}
 	return m.sendFrame(stream, bridgeFrame{Type: "register", Plugins: specs})
 }
