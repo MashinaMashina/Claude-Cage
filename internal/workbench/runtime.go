@@ -358,21 +358,21 @@ func (s *Server) runCage(args ...string) error {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
 		}
-		action := map[string]string{"setup": "准备 Linux 环境", "vm-start": "启动环境", "down": "停止环境", "stop": "停止环境"}[args[0]]
+		action := map[string]string{"setup": "Не удалось подготовить среду Linux", "vm-start": "Не удалось запустить среду", "down": "Не удалось остановить среду", "stop": "Не удалось остановить среду"}[args[0]]
 		if action == "" {
-			action = "执行环境操作"
+			action = "Не удалось выполнить операцию со средой"
 		}
 		if p := s.jobs.snapshot().SetupProgress; p != nil && p.Label != "" {
-			action = strings.TrimPrefix(p.Label, "正在")
+			action = "Ошибка на этапе «" + p.Label + "»"
 		}
 		// CLI failures can include the original QEMU stderr before a generic
 		// "Failed to start base VM" footer. Surface that reason in job.error.
 		output := s.jobs.snapshot().Log
 		if strings.Contains(output, cage.WindowsStartupMemoryLow) {
-			return usererror.New(action, cage.WindowsStartupMemoryLow, "请关闭占用内存的应用，释放内存后重试。", err)
+			return russianOperationFailure(action, "В Windows доступно менее 3 ГиБ физической памяти", "Закройте приложения, чтобы освободить память, и повторите попытку.", err)
 		}
 		if strings.Contains(output, cage.WindowsCommitLow) {
-			return usererror.New(action, cage.WindowsCommitLow, windowsCommitLowHint, err)
+			return russianOperationFailure(action, "В Windows осталось менее 3 ГиБ резерва выделяемой памяти (commit)", windowsCommitLowHint, err)
 		}
 		if strings.Contains(output, cage.QEMUGuestMemoryFailure) {
 			// QEMU has already exited. Record the timing with the figures so
@@ -381,11 +381,11 @@ func (s *Server) runCage(args ...string) error {
 				fmt.Fprintf(execution, "QEMU 退出后的采样记录。%s。\n", m.Describe())
 				diagnostics.Log("warn", "vm-memory", fmt.Sprintf("after guest memory failure: physical_available=%d commit_available=%d commit_known=%t", m.Physical, m.Commit, m.CommitKnown))
 			}
-			return usererror.New(action, "虚拟机内存分配失败", guestMemoryFailureHint(runtime.GOOS), err)
+			return russianOperationFailure(action, "Не удалось выделить память виртуальной машине", guestMemoryFailureHint(runtime.GOOS), err)
 		}
 		for _, line := range strings.Split(output, "\n") {
 			if _, reason, ok := strings.Cut(line, "Error: QEMU 启动失败："); ok {
-				return fmt.Errorf("%s失败：虚拟机未能启动。QEMU 启动失败：%s。请查看操作详情；仍无法启动时，在设置中导出诊断包。", action, reason)
+				return usererror.Russian(fmt.Sprintf("%s: виртуальная машина не запустилась. Ошибка запуска QEMU: %s. Откройте «Сведения об операции». Если среда по-прежнему не запускается, экспортируйте пакет диагностики в настройках.", action, reason))
 			}
 		}
 		if packageErr := packageInstallFailure(action, errors.Join(ctx.Err(), err), output); packageErr != nil {
@@ -399,16 +399,16 @@ func (s *Server) runCage(args ...string) error {
 
 // windowsCommitLowHint follows cage.WindowsCommitLow. It names what was
 // measured and that it was one sample; the values are in the operation log.
-const windowsCommitLowHint = "提交余量是系统提交上限减已提交量的瞬时采样，与可用物理内存分开计算，本次数值见操作详情。请关闭占用内存的应用以释放提交额度，或使用系统管理大小的页面文件后重试。"
+const windowsCommitLowHint = "Резерв commit — это разница между системным лимитом выделения памяти и уже выделенным объёмом на момент замера. Он рассчитывается отдельно от свободной физической памяти. Значения приведены в сведениях об операции. Закройте приложения с большим расходом памяти или настройте автоматическое управление размером файла подкачки, затем повторите попытку."
 
 // guestMemoryFailureHint follows a QEMU guest memory failure. On Windows
 // either physical memory or commit headroom can be what ran out, and the
 // failure alone does not tell which.
 func guestMemoryFailureHint(goos string) string {
 	if goos == "windows" {
-		return "可用物理内存和 Windows 系统提交余量都可能不足，且随时变化。请关闭占用内存的应用以释放内存和提交额度，或在“计算资源”中调低内存上限；提交余量持续偏低时，可改用系统管理大小的页面文件。"
+		return "Может не хватать свободной физической памяти или резерва commit Windows. Оба значения меняются со временем. Закройте приложения с большим расходом памяти или уменьшите лимит в разделе «Вычислительные ресурсы». Если резерв commit остаётся низким, настройте автоматическое управление размером файла подкачки."
 	}
-	return "请关闭占用内存的应用，或在“计算资源”中调低内存上限后重试。"
+	return "Закройте приложения с большим расходом памяти или уменьшите лимит памяти в разделе «Вычислительные ресурсы», затем повторите попытку."
 }
 
 func setupProxyPreflightFailure(cause error) error {
@@ -598,11 +598,11 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	if !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
 		s.setMessage("Первичная настройка Linux и инструментов разработки. Это может занять несколько минут…")
 		job := s.jobs.execution()
-		job.setSetupProgress(&SetupProgress{Phase: "image", System: linuxSystem, Label: "正在准备 " + guestProgressName(linuxSystem) + " 镜像"})
+		job.setSetupProgress(&SetupProgress{Phase: "image", System: linuxSystem, Label: "Подготовка образа " + guestProgressName(linuxSystem)})
 		if err = s.runCage("setup"); err != nil {
 			return err
 		}
-		job.setSetupProgress(&SetupProgress{Phase: "services", Label: "正在启动本机环境"})
+		job.setSetupProgress(&SetupProgress{Phase: "services", Label: "Запуск локальной среды"})
 		defer job.setSetupProgress(nil)
 	}
 	s.setMessage("Запуск локальной среды и подключение общих файлов…")

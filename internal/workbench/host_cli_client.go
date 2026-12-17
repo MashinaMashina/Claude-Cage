@@ -32,7 +32,7 @@ type hostCLIStatus struct {
 	Job           Job   `json:"job"`
 }
 
-const cliServiceRunning = "Cage 后台服务正在运行。"
+const cliServiceRunning = "Фоновая служба Cage работает."
 const cliStatusPath = "/api/status?view=runtime"
 
 func cliCall(ctx context.Context, c *controllerClient, method, path string, in, out any) error {
@@ -192,7 +192,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 					return nil
 				}
 				if code != http.StatusConflict && code != http.StatusBadGateway && code != http.StatusServiceUnavailable {
-					return fmt.Errorf("无法确认 Cage 窗口的本机连接（HTTP %d）", code)
+					return fmt.Errorf("не удалось подтвердить локальное подключение окна Cage (HTTP %d)", code)
 				}
 			}
 			input := switchRequest{Mode: "local", ConnectionID: view.ConnectionID}
@@ -206,7 +206,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 					input.LocalAction = "auto"
 					path = "commit"
 				case "failed":
-					return fmt.Errorf("无法连接 Cage 本机窗口：%s", view.Candidate.Connection.Message)
+					return fmt.Errorf("не удалось подключиться к локальному окну Cage: %s", view.Candidate.Connection.Message)
 				}
 			}
 			if path != "" {
@@ -216,7 +216,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 				}
 				// A concurrent window may have advanced the same generation.
 				if code != http.StatusOK && code != http.StatusAccepted && code != http.StatusConflict {
-					return fmt.Errorf("无法打开 Cage 本机环境（HTTP %d）：%s", code, reason)
+					return fmt.Errorf("не удалось открыть локальную среду Cage (HTTP %d): %s", code, reason)
 				}
 			}
 		}
@@ -237,9 +237,9 @@ func cliWorkbenchAccessHint(ctx context.Context, c *controllerClient) (string, e
 		return "", err
 	}
 	if account.Exists {
-		return "Cage 本机工作台已锁定，请在 Cage 窗口解锁。", nil
+		return "Локальное рабочее пространство Cage заблокировано. Разблокируйте его в окне приложения.", nil
 	}
-	return "请在 Cage 窗口完成本机工作台的首次设置。", nil
+	return "Завершите первичную настройку локального рабочего пространства в окне Cage.", nil
 }
 
 // Resume only a trust grant the user already enabled. The same service that
@@ -290,13 +290,13 @@ func cliWaitAccess(ctx context.Context, c *controllerClient, config string, inte
 			if !init.Required {
 				return status, nil
 			}
-			hint = "请在 Cage 窗口完成本机环境的首次配置。"
+			hint = "Завершите первичную настройку локальной среды в окне Cage."
 		}
 		if !interactive {
 			return status, errors.New(hint)
 		}
 		if !shown {
-			fmt.Fprintln(stderr, hint+"完成后，当前命令会自动继续。")
+			fmt.Fprintln(stderr, hint+" После этого выполнение команды продолжится автоматически.")
 			if err = showHostCLIDesktop(ctx, config, c); err != nil {
 				return status, err
 			}
@@ -388,7 +388,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 		if action == "stop" {
-			fmt.Fprintln(out, "Cage 环境和后台服务已停止。")
+			fmt.Fprintln(out, "Среда и фоновая служба Cage остановлены.")
 			return 0, nil
 		}
 		action = "start"
@@ -424,11 +424,11 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		if err != nil {
 			return 1, err
 		}
-		fmt.Fprintln(out, "Cage 后台服务未运行。")
+		fmt.Fprintln(out, "Фоновая служба Cage не запущена.")
 		if running {
-			fmt.Fprintln(out, "Cage 环境正在运行。")
+			fmt.Fprintln(out, "Среда Cage запущена.")
 		} else {
-			fmt.Fprintln(out, "Cage 环境已停止。")
+			fmt.Fprintln(out, "Среда Cage остановлена.")
 		}
 		return 0, nil
 	}
@@ -457,9 +457,9 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 					return 1, err
 				}
 				if local.Known && local.Running {
-					fmt.Fprintln(out, "Cage 环境正在运行。")
+					fmt.Fprintln(out, "Среда Cage запущена.")
 				} else if local.Known {
-					fmt.Fprintln(out, "Cage 环境已停止。")
+					fmt.Fprintln(out, "Среда Cage остановлена.")
 				}
 				fmt.Fprintln(out, hint)
 				return 0, nil
@@ -467,12 +467,12 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 		if status.Ready && status.Running {
-			fmt.Fprintln(out, "Cage 环境已就绪。")
+			fmt.Fprintln(out, "Среда Cage готова.")
 			return cliExchange(ctx, c, hostCLIRequest{Action: "account-status"}, in, out, errOut, out)
 		} else if status.Running {
-			fmt.Fprintln(out, "Cage 环境正在准备。")
+			fmt.Fprintln(out, "Среда Cage подготавливается.")
 		} else {
-			fmt.Fprintln(out, "Cage 环境已停止。")
+			fmt.Fprintln(out, "Среда Cage остановлена.")
 		}
 		return 0, nil
 	}
@@ -487,7 +487,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	}
 	canOpen := action == "login" || tty
 	if action == "login" {
-		fmt.Fprintln(errOut, "正在准备 Claude 账号授权…")
+		fmt.Fprintln(errOut, "Подготовка входа в аккаунт Claude…")
 	}
 	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
 	if err != nil {
@@ -524,7 +524,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		}
 	}
 	if !status.Ready || action == "start" && !status.Running || rebuild {
-		fmt.Fprintln(errOut, "正在启动 Cage 环境…")
+		fmt.Fprintln(errOut, "Запуск среды Cage…")
 		operation := "start"
 		if rebuild {
 			operation = "rebuild"
@@ -540,17 +540,17 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		}
 	}
 	if action == "start" {
-		fmt.Fprintln(out, "Cage 后台服务和本机环境已就绪。")
+		fmt.Fprintln(out, "Фоновая служба и локальная среда Cage готовы.")
 		if status.NetworkOpen != nil && !*status.NetworkOpen {
-			fmt.Fprintln(errOut, "本机环境可用，外网尚未放行。请在工作台查看联网检查。")
+			fmt.Fprintln(errOut, "Локальная среда доступна, доступ в интернет ещё закрыт. Проверьте результаты сетевой проверки в Cage.")
 		}
 		return 0, nil
 	}
 	if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !cliGlobal(args) && !cliSubcommand(args)) {
 		if status.NetworkPaused {
-			fmt.Fprintln(errOut, "Cage 已暂停联网，可在工作台恢复。")
+			fmt.Fprintln(errOut, "Cage приостановил доступ в интернет. Его можно восстановить в рабочем пространстве.")
 		} else {
-			fmt.Fprintln(errOut, "Cage 外网尚未放行，请在工作台查看联网检查。")
+			fmt.Fprintln(errOut, "Доступ в интернет для Cage ещё закрыт. Проверьте результаты сетевой проверки в рабочем пространстве.")
 		}
 	}
 	var dir string
@@ -597,7 +597,7 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()
-			return 1, fmt.Errorf("Cage 终端连接失败（HTTP %d）", resp.StatusCode)
+			return 1, fmt.Errorf("не удалось подключить терминал Cage (HTTP %d)", resp.StatusCode)
 		}
 		return 1, err
 	}

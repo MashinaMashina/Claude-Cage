@@ -153,7 +153,7 @@ func (s *Server) updateClaudeDesktop() error {
 		}
 		cancel()
 		if err != nil {
-			return executionFailure("读取 Claude Desktop 状态", err, s.jobs.snapshot().Log)
+			return executionFailure("Не удалось прочитать состояние Claude Desktop", err, s.jobs.snapshot().Log)
 		}
 	} else {
 		checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -357,7 +357,7 @@ func (s *Server) startClaudeDesktop() error {
 	cmd.Stdin = bytes.NewReader(key)
 	cmd.Stdout, cmd.Stderr = s.jobs.execution(), s.jobs.execution()
 	if err = cmd.Run(); err != nil {
-		return executionFailure("打开 Claude Desktop", errors.Join(ctx.Err(), err), s.jobs.snapshot().Log)
+		return executionFailure("Не удалось открыть Claude Desktop", errors.Join(ctx.Err(), err), s.jobs.snapshot().Log)
 	}
 	s.watchDesktopLogins()
 	return nil
@@ -388,7 +388,7 @@ func (s *Server) runDesktopScript(script string, timeout time.Duration) error {
 			_, _ = s.guest(cleanup, "sudo systemctl stop desktop-operation.service")
 			return ctx.Err()
 		}
-		return executionFailure("准备或关闭 Claude Desktop", err, s.jobs.snapshot().Log)
+		return executionFailure("Не удалось подготовить или закрыть Claude Desktop", err, s.jobs.snapshot().Log)
 	}
 	return nil
 }

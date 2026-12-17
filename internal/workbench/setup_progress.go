@@ -31,11 +31,11 @@ func parseSetupProgress(line string) *SetupProgress {
 		if name == "" || err != nil || te != nil || received < 0 || total < 0 || (total > 0 && received > total) {
 			return nil
 		}
-		label := "正在下载 " + name + " 系统镜像"
+		label := "Загрузка образа " + name
 		switch fields[2] {
 		case "download":
 		case "verify":
-			label = "正在校验 " + name + " 系统镜像"
+			label = "Проверка образа " + name
 		default:
 			return nil
 		}
@@ -51,7 +51,7 @@ func parseSetupProgress(line string) *SetupProgress {
 		if err != nil || te != nil || received < 0 || total < -1 || (total > 0 && received > total) {
 			return nil
 		}
-		return &SetupProgress{Phase: "image", Label: "正在下载 Debian 13 镜像", Received: &received, Total: max(total, 0)}
+		return &SetupProgress{Phase: "image", Label: "Загрузка образа Debian 13", Received: &received, Total: max(total, 0)}
 	}
 	if strings.HasPrefix(line, "CAGE_TOOL_BYTES ") {
 		fields := strings.Fields(line)
@@ -72,17 +72,17 @@ func parseSetupProgress(line string) *SetupProgress {
 		}
 		switch fields[1] {
 		case "mise.tar.gz":
-			p.Phase, p.Label = "packages", "正在下载 mise"
+			p.Phase, p.Label = "packages", "Загрузка mise"
 		case "code-server.deb":
-			p.Label = "正在下载网页编辑器 code-server"
+			p.Label = "Загрузка веб-редактора code-server"
 		case "chromium.deb":
-			p.Phase, p.Label = "packages", "正在下载 Chromium 浏览器"
+			p.Phase, p.Label = "packages", "Загрузка браузера Chromium"
 		case "gh.deb":
-			p.Phase, p.Label = "packages", "正在下载 GitHub CLI"
+			p.Phase, p.Label = "packages", "Загрузка GitHub CLI"
 		case "chromium-common.deb":
-			p.Phase, p.Label = "packages", "正在下载 Chromium 公共资源"
+			p.Phase, p.Label = "packages", "Загрузка общих ресурсов Chromium"
 		case "claude-code-linux-x64.tgz", "claude-code-linux-arm64.tgz":
-			p.Label = "正在下载 Claude Code"
+			p.Label = "Загрузка Claude Code"
 		default:
 			return nil
 		}
@@ -90,28 +90,28 @@ func parseSetupProgress(line string) *SetupProgress {
 	}
 	switch line {
 	case "CAGE_IMAGE_READY":
-		return &SetupProgress{Phase: "image", Label: "正在启动 Linux 基础环境"}
+		return &SetupProgress{Phase: "image", Label: "Запуск базовой среды Linux"}
 	case "CAGE_IMAGE_VERIFY":
-		return &SetupProgress{Phase: "image", Label: "正在校验 Debian 镜像"}
+		return &SetupProgress{Phase: "image", Label: "Проверка образа Debian"}
 	case "Installing packages inside VM...", "Installing base packages...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 Linux 基础软件包"}
+		return &SetupProgress{Phase: "packages", Label: "Установка базовых пакетов Linux"}
 	case "Installing Python 3...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 Python"}
+		return &SetupProgress{Phase: "packages", Label: "Установка Python"}
 	case "Installing Chromium...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 Chromium 浏览器"}
+		return &SetupProgress{Phase: "packages", Label: "Установка браузера Chromium"}
 	case "Installing Node.js 24...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 Node.js 24"}
+		return &SetupProgress{Phase: "packages", Label: "Установка Node.js 24"}
 	case "Installing GitHub CLI...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 GitHub CLI"}
+		return &SetupProgress{Phase: "packages", Label: "Установка GitHub CLI"}
 	case "Installing mise...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 mise"}
+		return &SetupProgress{Phase: "packages", Label: "Установка mise"}
 	case "Installing Claude Code...":
-		return &SetupProgress{Phase: "tools", Label: "正在安装 Claude Code"}
+		return &SetupProgress{Phase: "tools", Label: "Установка Claude Code"}
 	case "Installing code-server...":
-		return &SetupProgress{Phase: "tools", Label: "正在安装网页编辑器 code-server"}
+		return &SetupProgress{Phase: "tools", Label: "Установка веб-редактора code-server"}
 	}
 	if strings.HasPrefix(line, "Running custom setup from ") {
-		return &SetupProgress{Phase: "services", Label: "正在配置桌面服务"}
+		return &SetupProgress{Phase: "services", Label: "Настройка служб рабочего стола"}
 	}
 	if label := cloudInitAPTLabel(line); label != "" {
 		return &SetupProgress{Phase: "image", Label: label}
@@ -149,7 +149,7 @@ func cloudInitAPTLabel(line string) string {
 	if !ok {
 		return ""
 	}
-	const index, install = "正在下载 Debian 软件索引", "正在安装基础依赖"
+	const index, install = "Загрузка индексов пакетов Debian", "Установка базовых зависимостей"
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return ""

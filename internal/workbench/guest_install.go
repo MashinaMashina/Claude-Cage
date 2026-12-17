@@ -156,7 +156,7 @@ func (s *Server) beginGuestInstall(w http.ResponseWriter, r *http.Request, in gu
 		return
 	}
 	s.launchRequest(w, r, "guest-install", func() error {
-		s.jobs.execution().setSetupProgress(&SetupProgress{Phase: "image", System: install.System, Label: "正在准备 " + guestProgressName(install.System) + " 安装材料"})
+		s.jobs.execution().setSetupProgress(&SetupProgress{Phase: "image", System: install.System, Label: "Подготовка файлов установки " + guestProgressName(install.System)})
 		cfg, err := loadConfig(s.configPath)
 		if err != nil {
 			return err

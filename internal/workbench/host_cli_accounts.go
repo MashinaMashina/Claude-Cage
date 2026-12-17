@@ -123,7 +123,7 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 		if err := s.renameHostCLIAccount(ctx, in.Account, in.Name); err != nil {
 			return err
 		}
-		return c.event(hostCLIEvent{Type: "exit", Message: "Cage 账号名称已保存。"})
+		return c.event(hostCLIEvent{Type: "exit", Message: "Имя аккаунта Cage сохранено."})
 	}
 	list, err := s.cliAccountRoster()
 	if err != nil {
@@ -146,7 +146,7 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 				count++
 			}
 		}
-		if _, err := fmt.Fprintf(hostCLIOutput{c, 'o'}, "已登记且状态可用的 Claude Code 账号：%d\n", count); err != nil {
+		if _, err := fmt.Fprintf(hostCLIOutput{c, 'o'}, "Зарегистрированных аккаунтов Claude Code, готовых к работе: %d\n", count); err != nil {
 			return err
 		}
 		return c.event(hostCLIEvent{Type: "exit"})
@@ -166,7 +166,7 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 		if err = s.saveCLIAccount(ctx, id, false); err != nil {
 			return err
 		}
-		return c.event(hostCLIEvent{Type: "exit", Message: "CLI 账号选择已保存。"})
+		return c.event(hostCLIEvent{Type: "exit", Message: "Выбор аккаунта для CLI сохранён."})
 	}
 	pin, err := s.cliPinnedAccount()
 	if err != nil {
@@ -174,10 +174,10 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 	}
 	var b strings.Builder
 	if pin == "" {
-		b.WriteString("CLI 使用工作台的账号分配规则。\n")
+		b.WriteString("CLI использует правила распределения аккаунтов из рабочего пространства.\n")
 	}
 	if len(list.Accounts) == 0 {
-		b.WriteString("尚未登记 Claude 账号，可运行 cage login。\n")
+		b.WriteString("Аккаунты Claude ещё не добавлены. Для входа выполните cage login.\n")
 	}
 	table := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	if len(list.Accounts) > 0 {
@@ -186,7 +186,7 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 	for _, a := range list.Accounts {
 		state := a.Status
 		if a.CodeUnlinked {
-			state = "需授权"
+			state = "требуется авторизация"
 		}
 		mark := ""
 		if a.ID == pin {

@@ -26,11 +26,19 @@ type failure struct {
 	cause   error
 }
 
-type russianError struct{ message string }
+type russianError struct {
+	message string
+	cause   error
+}
 
 func (e *russianError) Error() string { return e.message }
+func (e *russianError) Unwrap() error { return e.cause }
 
-func Russian(message string) error { return &russianError{message: message} }
+func Russian(message string) error { return RussianWithCause(message, nil) }
+
+func RussianWithCause(message string, cause error) error {
+	return &russianError{message: message, cause: cause}
+}
 
 func RussianMessage(err error) (string, bool) {
 	var message *russianError
@@ -98,54 +106,62 @@ func Display(action string, cause error, next string) error {
 }
 
 func Reason(err error) string {
+	return reason(err, func(chinese, _ string) string { return chinese })
+}
+
+func RussianReason(err error) string {
+	return reason(err, func(_, russian string) string { return russian })
+}
+
+func reason(err error, text func(chinese, russian string) string) string {
 	if err == nil {
 		return ""
 	}
 	if errors.Is(err, context.Canceled) {
-		return "操作已取消"
+		return text("操作已取消", "Операция отменена")
 	}
 	var timeout net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
-		return "等待响应超时"
+		return text("等待响应超时", "Превышено время ожидания ответа")
 	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
-		return "无法解析服务器域名"
+		return text("无法解析服务器域名", "Не удалось разрешить доменное имя сервера")
 	}
 	var authority x509.UnknownAuthorityError
 	var hostname x509.HostnameError
 	var certificate x509.CertificateInvalidError
 	var record tls.RecordHeaderError
 	if errors.As(err, &authority) || errors.As(err, &hostname) || errors.As(err, &certificate) {
-		return "服务器证书验证未通过"
+		return text("服务器证书验证未通过", "Не удалось проверить сертификат сервера")
 	}
 	// net/http replaces the record header error with this sentinel when the
 	// peer answered a TLS ClientHello with plain HTTP.
 	if errors.Is(err, http.ErrSchemeMismatch) {
-		return "服务器在加密连接上返回了明文 HTTP 响应，协议或端口可能不匹配"
+		return text("服务器在加密连接上返回了明文 HTTP 响应，协议或端口可能不匹配", "Сервер вернул незашифрованный HTTP-ответ при попытке защищённого подключения. Возможно, указан неверный протокол или порт")
 	}
 	if errors.As(err, &record) {
-		return "服务器没有返回有效的加密连接响应"
+		return text("服务器没有返回有效的加密连接响应", "Сервер не вернул действительный ответ для защищённого подключения")
 	}
 	switch {
 	case errors.Is(err, fs.ErrPermission):
-		return "系统拒绝访问所需文件或目录"
+		return text("系统拒绝访问所需文件或目录", "Система отказала в доступе к нужному файлу или каталогу")
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, exec.ErrNotFound):
-		return "所需文件或程序不存在"
+		return text("所需文件或程序不存在", "Не найден нужный файл или программа")
 	case errors.Is(err, syscall.ENOSPC) || runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(39))):
-		return "磁盘剩余空间不足"
+		return text("磁盘剩余空间不足", "На диске недостаточно места")
 	case errors.Is(err, syscall.EROFS):
-		return "目标磁盘为只读，无法写入"
+		return text("目标磁盘为只读，无法写入", "Целевой диск доступен только для чтения")
 	case isErrno(err, refusedErrnos):
-		return "目标服务拒绝了连接"
+		return text("目标服务拒绝了连接", "Целевая служба отклонила подключение")
 	case ConnectionReset(err), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "连接在返回完整结果前中断"
+		return text("连接在返回完整结果前中断", "Подключение прервалось до получения полного ответа")
 	case isErrno(err, unreachableErrnos):
-		return "当前网络无法到达目标服务"
+		return text("当前网络无法到达目标服务", "Целевая служба недоступна из текущей сети")
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Sprintf("程序提前结束（退出码 %d），未返回可识别的原因", exit.ExitCode())
+		return fmt.Sprintf(text("程序提前结束（退出码 %d），未返回可识别的原因", "Программа завершилась досрочно (код выхода %d) без распознаваемой причины"), exit.ExitCode())
 	}
 	return ""
 }

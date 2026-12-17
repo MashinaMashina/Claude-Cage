@@ -572,7 +572,7 @@ func (s *Server) runDesktopAppSupport(ctx context.Context, t desktopAppTarget) e
 			_, _ = s.guest(cleanup, "sudo systemctl stop "+unit+".service")
 			return ctx.Err()
 		}
-		return executionFailure("准备 "+t.app.Title, err, output.String())
+		return executionFailure("Не удалось подготовить "+t.app.Title, err, output.String())
 	}
 	return nil
 }
@@ -595,7 +595,7 @@ func (s *Server) runDesktopApp(ctx context.Context, t desktopAppTarget, action s
 		if bytes.Contains(output.Bytes(), []byte("Исполняемый файл приложения отсутствует")) || bytes.Contains(output.Bytes(), []byte("应用程序缺失")) {
 			return errors.New(t.app.Title + " 的程序缺失，请点击“更新 / 修复安装”")
 		}
-		return executionFailure("操作 "+t.app.Title, errors.Join(ctx.Err(), err), output.String())
+		return executionFailure("Не удалось выполнить операцию с "+t.app.Title, errors.Join(ctx.Err(), err), output.String())
 	}
 	return nil
 }

@@ -450,10 +450,10 @@ func runMaintenanceScript(ctx context.Context, configPath string, cfg cage.Confi
 		if failure := maintenanceProxyFailure("安装或更新环境软件", err, proxy.blockedDestinations(), opts.unreviewedPlugin, output.String()); failure != nil {
 			return failure
 		}
-		if failure := packageInstallFailure("安装或更新环境软件", err, output.String()); failure != nil {
+		if failure := packageInstallFailure("Не удалось установить или обновить ПО среды", err, output.String()); failure != nil {
 			return failure
 		}
-		return executionFailure("安装或更新环境软件", err, output.String())
+		return executionFailure("Не удалось установить или обновить ПО среды", err, output.String())
 	}
 	return nil
 }
