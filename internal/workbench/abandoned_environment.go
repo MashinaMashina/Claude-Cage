@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // removedGuestsDir, in state, holds environments of systems Cage no longer
@@ -47,21 +45,6 @@ func (s *Server) abandonedEnvironmentSystem() string {
 		return pending.System
 	}
 	return ""
-}
-
-func (s *Server) abandonedVMRunning(ctx context.Context, name string) (bool, error) {
-	if s.abandonedVMState != nil {
-		return s.abandonedVMState(ctx, name)
-	}
-	inst, err := vm.InstanceIn(ctx, s.deviceResetLimaHome(), name)
-	if errors.Is(err, vm.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	// A Broken VM whose config is readable still has one of its processes.
-	return inst.Status == vm.Running || inst.Orphaned || inst.Status == vm.Broken && inst.ConfigErr == nil, nil
 }
 
 // setAsideAbandonedEnvironment moves every file of an environment created

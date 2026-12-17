@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type hostCLIFocus struct {
@@ -100,6 +102,9 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			defer s.op.Unlock()
 			if selection.ID != "" {
 				a, err := s.accountForRoute(selection.ID)
+				if err == nil && a.Source == "managed" && s.accountDesktopsSupported() && !a.BrowserProfile {
+					a, err = s.prepareAccountBrowser(a.ID, a.guestID())
+				}
 				if err != nil {
 					return err
 				}
@@ -107,7 +112,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					if err = s.openAccountBrowserPage(ctx, a, "https://claude.ai"); err != nil {
 						return err
 					}
-					s.requestCLIBrowser(hostCLIFocus{Desktop: a.DesktopInstanceID})
+					s.requestCLIBrowser(hostCLIFocus{Desktop: a.BrowserInstanceID})
 					return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 				}
 				if a.ProxyNodeID != "" {
@@ -131,20 +136,11 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 		}
 	}
-	t, err := s.createTerminal(terminalRequest{Kind: "claude-login", ClaudeAccountID: loginID, BackgroundLogin: true, requestContext: ctx})
+	t, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude-login", ClaudeAccountID: loginID, BackgroundLogin: true}, requestContext: ctx})
 	if err != nil {
 		return err
 	}
-	focus := hostCLIFocus{}
-	if loginID != "" {
-		a, err := s.accountForRoute(loginID)
-		if err != nil {
-			return err
-		}
-		if a.BrowserProfile {
-			focus.Desktop = a.DesktopInstanceID
-		}
-	}
+	focus := hostCLIFocus{Desktop: t.browserInstanceID}
 	s.requestCLIBrowser(focus)
 	if err := c.event(hostCLIEvent{Type: "notice", Message: "请在 Cage 浏览器中完成 Claude 账号授权。"}); err != nil {
 		return err
@@ -155,9 +151,13 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	case <-t.done:
 	}
 	t.mu.Lock()
+	notice := t.loginNotice
 	success, guest, account := t.exitOK && !t.dismissed, t.loginGuestID, t.claudeAccountID
 	t.mu.Unlock()
 	if !success {
+		if notice != "" {
+			return errors.New(notice)
+		}
 		return usererror.Russian("Авторизация аккаунта Claude не завершилась.")
 	}
 	reading, err := s.probeCodeLogin(ctx, guest, account)

@@ -18,6 +18,30 @@ export function isClaudeSignIn(address, explicitLogin = false) {
   } catch { return false; }
 }
 
+// Mail clients can open the link as an ordinary tab, outside a login target.
+export function magicLinkPage(address) {
+  if (!/^https:\/\/claude\.(ai|com)\/(?:cai\/)?magic-link\/?(?:[?#]|$)/.test(address)) return "";
+  return address.split(/[?#]/, 1)[0];
+}
+
+// Read only on request. No network interception, response bodies or polling.
+export async function verificationStatus(cdp, sessionId) {
+  const { result } = await cdp("Runtime.evaluate", {
+    expression: `(() => {
+      if (!(${magicLinkPage})(location.href)) return 0;
+      for (const entry of performance.getEntriesByType("resource").reverse()) {
+        const url = new URL(entry.name);
+        if (url.origin === location.origin && url.pathname.startsWith("/api/") &&
+            url.pathname.endsWith("/verify_magic_link")) return entry.responseStatus;
+      }
+      return 0;
+    })()`,
+    returnByValue: true,
+  }, sessionId);
+  const status = result?.value;
+  return Number.isInteger(status) && status >= 400 && status < 600 ? { status } : {};
+}
+
 // Chrome accepts TCP proxy URLs. The only upstream of this loopback listener
 // is the selected account's Unix socket; the relay resolves every name there.
 async function accountProxy(route) {
@@ -83,10 +107,10 @@ export class LoginBrowser {
         ["https://claude.ai", "https://claude.com"].includes(origin) &&
         /^\/(?:cai\/)?(?:new\/?)?$/.test(url.pathname));
     } catch {}
-    return { ...raw, login: true, resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
+    return { ...raw, login: true, emailVerification: Boolean(magicLinkPage(raw.url)), resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
   }
 
-  async open(login, address, activate, { private: privateLogin = true, route, account, external = false } = {}) {
+  async open(login, address, activate, { private: privateLogin = false, route, account, external = false } = {}) {
     if (typeof login !== "string" || !/^[a-f0-9-]{16,64}$/.test(login)) throw new Error("登录任务无效");
     const url = new URL(address);
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
@@ -99,7 +123,21 @@ export class LoginBrowser {
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;
     const profileKey = key ? (route || "shared") + ":" + key : "";
+    // The CLI may open a link automatically before the user clicks that same
+    // link in its terminal. Keep the active page and the callback tied to the same request.
+    const previous = this.logins.get(login);
+    const request = previous?.authorization;
+    const resume = !external && previous?.private === privateLogin && previous.profileKey === profileKey &&
+      request?.url === url.href && previous.targets.has(request.targetId);
     try {
+      if (resume) {
+        stage = "resume-authorization";
+        const { targetId } = request;
+        await this.resumeAuthorization(targetId, () => activate({
+          targetId, browserContextId: previous.profile?.browserContextId, type: "page", url: url.href,
+        }));
+        return { id: targetId, incognito: privateLogin };
+      }
       await this.finish(login);
       profile = !privateLogin && profileKey ? this.accountProfiles.get(profileKey) : undefined;
       if (!profile && (privateLogin || profileKey)) {
@@ -143,7 +181,8 @@ export class LoginBrowser {
       return { id: targetId, incognito: privateLogin };
     } catch (error) {
       console.error(`Login browser open failed (stage=${stage}): ${formatCDPDiagnostic(error)}`);
-      if (this.logins.has(login)) {
+      // A failed retry must not discard an already signed-in session.
+      if (!resume && this.logins.has(login)) {
         await this.finish(login).catch(() => {});
       } else if (createdProfile && profile) {
         if (!privateLogin && profileKey && this.accountProfiles.get(profileKey) === profile) {

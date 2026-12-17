@@ -23,13 +23,14 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 //go:embed device_reset.py
@@ -153,7 +154,7 @@ type deviceResetHooks struct {
 	runGuestReset  func(context.Context, map[string]any) ([]byte, error)
 	stopEnv        func() error
 	startEnv       func(bool) error
-	currentLima    func(context.Context, string) (vm.IdentityInfo, error)
+	currentLima    func(context.Context, string) (guestprofile.IdentityInfo, error)
 	rotateLima     func(context.Context, string, *guestidentity.Identity) (*guestidentity.Identity, bool, error)
 	archiveDirSize func(string) int64
 }
@@ -215,7 +216,7 @@ func protectedDeviceResetItems() []string {
 	}
 }
 
-func (s *Server) registerDeviceReset(mux *discoverableMux) {
+func (s *Server) registerDeviceReset(mux *desktopclient.DiscoverableMux) {
 	mux.HandleFunc("POST /api/environment/device-reset/hostname", s.guestHostnameHandler)
 	mux.HandleFunc("GET /api/environment/device-reset", s.deviceResetStatusHandler)
 	mux.HandleFunc("POST /api/environment/device-reset/preview", s.deviceResetPreviewHandler)
@@ -234,32 +235,6 @@ func (s *Server) deviceResetLastResultPath() string {
 
 func (s *Server) deviceResetLimaHome() string {
 	return filepath.Join(s.profile, "state", "lima")
-}
-
-func (s *Server) limaBackend() (*vm.Lima, error) {
-	return vm.NewLima(s.deviceResetLimaHome(), filepath.Join(s.profile, "state"))
-}
-
-func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {
-	if s.deviceReset.currentLima != nil {
-		return s.deviceReset.currentLima(ctx, name)
-	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return vm.IdentityInfo{}, err
-	}
-	return b.CurrentIdentity(ctx, name)
-}
-
-func (s *Server) hookRotateLima(ctx context.Context, name string, next *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
-	if s.deviceReset.rotateLima != nil {
-		return s.deviceReset.rotateLima(ctx, name, next)
-	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return nil, false, err
-	}
-	return b.RotateIdentity(ctx, name, next)
 }
 
 func (s *Server) hookStopEnv() error {
@@ -368,9 +343,9 @@ func (s *Server) detectRuntimeAndIdentity(ctx context.Context) (runtimeKind stri
 	info, infoErr := s.hookCurrentLima(ctx, instName)
 	if infoErr != nil {
 		if runtime.GOOS == "darwin" {
-			return "vz", nil, nil
+			return "vz", nil, infoErr
 		}
-		return "qemu", nil, nil
+		return "qemu", nil, infoErr
 	}
 	kind := info.VMType
 	if kind == "" {
@@ -396,10 +371,16 @@ func (s *Server) loadLastDeviceResetResult() *deviceResetResult {
 }
 
 func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) error {
-	if err := host.EnsurePrivateDir(filepath.Dir(s.deviceResetLastResultPath())); err != nil {
+	// With moved storage profile/state is a directory junction, which the
+	// private writer refuses: write through its real directory.
+	dir, err := storagepath.Physical(filepath.Dir(s.deviceResetLastResultPath()))
+	if err != nil {
 		return err
 	}
-	return writePrivate(s.deviceResetLastResultPath(), result)
+	if err := host.EnsurePrivateDir(dir); err != nil {
+		return err
+	}
+	return writePrivate(filepath.Join(dir, filepath.Base(s.deviceResetLastResultPath())), result)
 }
 
 func (s *Server) listDeviceResetArchives() []deviceResetArchive {
@@ -632,7 +613,12 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	if err != nil {
 		return err
 	}
-	runtimeKind, oldIdentity, _ := s.detectRuntimeAndIdentity(ctx)
+	runtimeKind, oldIdentity, err := s.detectRuntimeAndIdentity(ctx)
+	if err != nil && runtimeKind != "container" {
+		// Nothing has changed yet. Going on would archive the guest's data
+		// and then fail to write the new hardware identity.
+		return fmt.Errorf("无法读取当前环境的硬件身份，未做任何改动：%w", err)
+	}
 
 	var beforeHostname, beforeMidPrefix string
 	if data, inspectErr := s.runGuestDeviceReset(ctx, map[string]any{"action": "inspect"}); inspectErr == nil {

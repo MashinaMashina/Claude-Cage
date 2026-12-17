@@ -12,14 +12,12 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"golang.org/x/net/http/httpguts"
-)
 
-// This namespace exists only in the Linux guest. Never resolve its paths on
-// the server host or persist them as grants across connections.
-const clientMountRoot = "/run/client-projects"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+)
 
 var clientMountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errClientMountGone = usererror.Russian("Общий доступ к локальному проекту прерван. Выберите папку в локальном Cage снова.")
@@ -35,7 +33,7 @@ type guestClientMount struct {
 func (m *guestClientMount) live() bool { return m.ready && m.ctx.Err() == nil }
 
 func isClientMountPath(path string) bool {
-	return path == clientMountRoot || strings.HasPrefix(path, clientMountRoot+"/")
+	return path == desktopclient.ClientMountRoot || strings.HasPrefix(path, desktopclient.ClientMountRoot+"/")
 }
 
 func (s *Server) clientMountWorkspace(path string) (string, error) {
@@ -84,7 +82,7 @@ func (s *Server) recoverClientMounts(ctx context.Context) error {
 		return nil
 	}
 	const recoverScript = `set -eu
-root=` + clientMountRoot + `
+root=` + desktopclient.ClientMountRoot + `
 [ ! -L "$root" ] || exit 1
 [ -d "$root" ] || exit 0
 for p in "$root"/*; do
@@ -119,7 +117,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 		russianHTTPError(w, "Недопустимый идентификатор локального проекта.", http.StatusBadRequest)
 		return
 	}
-	path := clientMountRoot + "/" + id
+	path := desktopclient.ClientMountRoot + "/" + id
 	if r.Method == http.MethodGet {
 		if _, err := s.clientMountWorkspace(path); err != nil {
 			russianHTTPError(w, "Локальный проект ещё не подключён.", http.StatusConflict)
@@ -166,7 +164,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	// teardown removes it. Never let an old cwd accept writes into the cloud.
 	target := shellescape.Quote(path)
 	setup, finishSetup := context.WithTimeout(ctx, 10*time.Second)
-	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+clientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
+	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+desktopclient.ClientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
 	finishSetup()
 	if err != nil {
 		russianHTTPError(w, "Не удалось подготовить точку монтирования в облачном контейнере.", http.StatusConflict)

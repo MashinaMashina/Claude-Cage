@@ -1,22 +1,14 @@
 package workbench
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
-	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -28,36 +20,13 @@ func (s *Server) diagnosticStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, info)
 }
-func (s *Server) diagnosticEvent(w http.ResponseWriter, r *http.Request) {
-	if !s.diagnosticReports.admit(60, time.Minute, time.Now()) {
-		russianHTTPError(w, "Диагностические отчёты отправляются слишком часто.", http.StatusTooManyRequests)
-		return
-	}
 
-	var event struct {
-		Source  string `json:"source"`
-		Level   string `json:"level"`
-		Message string `json:"message"`
-	}
-	if !readJSON(w, r, &event, 32<<10) {
-		return
-	}
-	if event.Source != "frontend" && event.Source != "react" {
-		russianHTTPError(w, "Недопустимый источник журнала.", 400)
-		return
-	}
-	if err := diagnostics.New(s.profile).Record(event.Level, event.Source, event.Message); err != nil {
-		russianHTTPError(w, "Не удалось записать диагностический журнал.", 503)
-		return
-	}
-	jsonReply(w, map[string]bool{"ok": true})
-}
 func (s *Server) diagnosticExport(w http.ResponseWriter, r *http.Request) {
-	if !s.diagnosticMu.TryLock() {
+	if !s.clientState.DiagnosticMu.TryLock() {
 		russianHTTPError(w, "Уже экспортируется другой пакет диагностики. Подождите.", 409)
 		return
 	}
-	defer s.diagnosticMu.Unlock()
+	defer s.clientState.DiagnosticMu.Unlock()
 	guestState := "environment unavailable"
 	var guest []byte
 	if s.storageRecoveryStatus().Required {
@@ -96,123 +65,6 @@ CAGE_DIAGNOSTIC_JOURNAL`)
 	w.Header().Set("Content-Disposition", `attachment; filename="cage-diagnostics.zip"`)
 	_, _ = w.Write(bundle.Bytes())
 }
-
-// ExportDiagnostics works without a running controller. A reachable
-// controller authenticates through the native launch ticket; offline recovery
-// exports host logs only. No raw configuration is exported.
-func ExportDiagnostics(configPath, destination string) error {
-	return ExportDiagnosticsForConnection(configPath, "", destination)
-}
-
-func ExportDiagnosticsForConnection(configPath, connectionID, destination string) error {
-	return exportDiagnostics(configPath, connectionID, destination, false)
-}
-
-// ExportAgentDiagnostics pins the owning local workload and uses its native
-// launcher proof. The output is exclusive even if another writer races it.
-func ExportAgentDiagnostics(configPath, destination string) error {
-	return exportDiagnostics(configPath, "local", destination, true)
-}
-
-func exportDiagnostics(configPath, connectionID, destination string, agentLocal bool) error {
-	if !filepath.IsAbs(destination) {
-		return usererror.Russian("Выберите абсолютный путь для сохранения на этом компьютере.")
-	}
-	profile := filepath.Dir(configPath)
-	store := diagnostics.New(profile)
-	dir := filepath.Dir(destination)
-	f, err := os.CreateTemp(dir, ".cage-diagnostics-*.zip")
-	if err != nil {
-		return err
-	}
-	temp := f.Name()
-	defer os.Remove(temp)
-	if err = host.ProtectFile(temp); err != nil {
-		f.Close()
-		return err
-	}
-	export := func() error {
-		var c *controllerClient
-		var e error
-		if agentLocal {
-			c, e = agentConnect(context.Background(), configPath)
-		} else {
-			c, e = connectController(profile)
-		}
-		if e != nil {
-			if connectionID != "" && connectionID != "local" {
-				return usererror.Russian("Удалённое подключение недоступно. Экспорт облачного пакета диагностики невозможен.")
-			}
-			if e := store.ImportLegacy(profile); e != nil {
-				return e
-			}
-			return store.Export(f, version.Version, nil, "controller unavailable or invalid; host logs only")
-		}
-		defer c.close()
-		if !agentLocal {
-			parsed, e := url.Parse(c.launch.URL)
-			if e != nil {
-				return e
-			}
-			ticket := parsed.Fragment
-			code, e := c.call("POST", "/api/session", map[string]string{"token": ticket}, nil)
-			if e != nil || code != 200 {
-				return usererror.Russian("Не удалось создать сессию экспорта диагностики. Откройте Cage снова.")
-			}
-			if _, err := c.bindConnection(connectionID); err != nil {
-				return err
-			}
-		}
-		c.client.Timeout = 30 * time.Second
-		req, _ := http.NewRequest("GET", c.origin+"/api/diagnostics/export", nil)
-		if agentLocal {
-			req.Header.Set(connectionHeader, "local")
-		}
-		response, e := c.client.Do(req)
-		if e != nil {
-			return e
-		}
-		defer response.Body.Close()
-		if response.StatusCode != 200 {
-			return usererror.Russian("Экспорт пакета диагностики не завершился. Откройте Cage снова и повторите попытку.")
-		}
-		if response.Header.Get("Content-Type") != "application/zip" {
-			return usererror.Russian("Этот бэкенд ещё не поддерживает экспорт диагностики. Перезапустите приложение.")
-		}
-		n, e := io.Copy(f, io.LimitReader(response.Body, (MaxDiagnosticBundle+1)))
-		if n > MaxDiagnosticBundle {
-			return usererror.Russian("Пакет диагностики превышает допустимый размер.")
-		}
-		return e
-	}
-	err = export()
-	if err == nil {
-		err = addDesktopDiagnosticFile(f, profile)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		return err
-	}
-	archive, err := zip.OpenReader(temp)
-	if err != nil {
-		return usererror.Russian("Пакет диагностики сформирован не полностью. Экспортируйте его снова.")
-	}
-	_ = archive.Close()
-	if agentLocal {
-		return os.Link(temp, destination)
-	}
-	// Never follow a destination symlink or replace a directory.
-	if st, e := os.Lstat(destination); e == nil && !st.Mode().IsRegular() {
-		return usererror.Russian("Выберите обычный файл для сохранения.")
-	}
-	return os.Rename(temp, destination)
-}
-
-// Two independently bounded 40 MiB stores plus guest logs and ZIP metadata.
-const MaxDiagnosticBundle int64 = 96 << 20
 
 // Preserve streaming and WebSocket behavior while observing error statuses.
 type diagnosticResponse struct {

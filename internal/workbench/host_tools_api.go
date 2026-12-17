@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
@@ -220,15 +222,15 @@ func (s *Server) hostToolsView() hostToolsView {
 	}
 	grants := s.hostGrantStore()
 	view.Plugins = []hostPluginView{{
-		Name:           hostCommandsPlugin,
+		Name:           desktopclient.HostCommandsPlugin,
 		BuiltIn:        true,
 		Kind:           hostbridge.KindHost,
 		Supported:      true,
-		Enabled:        !slices.Contains(off, hostCommandsPlugin),
-		Always:         grants.allowed(hostGrantPlugin+hostCommandsPlugin, hostCommandsPermissions),
-		AlwaysProjects: grants.projects(),
-		Loaded:         tools != nil && tools.serving && !slices.Contains(off, hostCommandsPlugin),
-		Permissions:    hostCommandsPermissions,
+		Enabled:        !slices.Contains(off, desktopclient.HostCommandsPlugin),
+		Always:         grants.Allowed(desktopclient.HostGrantPlugin+desktopclient.HostCommandsPlugin, desktopclient.HostCommandsPermissions),
+		AlwaysProjects: grants.Projects(),
+		Loaded:         tools != nil && tools.serving && !slices.Contains(off, desktopclient.HostCommandsPlugin),
+		Permissions:    desktopclient.HostCommandsPermissions,
 		Tools:          hostbridge.CommandToolInfos(true, true),
 		Prompts:        (hostbridge.Command{AllowAnyDir: true}).PromptList(),
 	}}
@@ -271,7 +273,7 @@ func (s *Server) hostToolsView() hostToolsView {
 		// A plugin inside the environment that declares nothing is never
 		// asked about.
 		plugin.Always = manifest.Kind == hostbridge.KindGuest && len(manifest.Permissions) == 0 ||
-			s.hostGrantStore().allowed(hostGrantPlugin+manifest.Name, manifest.Permissions)
+			s.hostGrantStore().Allowed(desktopclient.HostGrantPlugin+manifest.Name, manifest.Permissions)
 		if manifest.Name != entry.Name() {
 			plugin.Problem = "文件夹名称须与插件名称 " + manifest.Name + " 一致"
 			plugin.Name = entry.Name()
@@ -319,7 +321,7 @@ func (s *Server) setAsideHostPlugin(name string) (string, error) {
 // setHostPluginOn records whether the plugin is started with the others. It
 // takes effect when the tools are next started.
 func (s *Server) setHostPluginOn(name string, on bool) error {
-	if name != hostCommandsPlugin {
+	if name != desktopclient.HostCommandsPlugin {
 		if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 			return usererror.Russian("Недопустимое имя плагина.")
 		}
@@ -350,10 +352,10 @@ func (s *Server) hostToolProject(dir string) (string, bool) {
 // this start too, so the tools are started again.
 func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	grants := s.hostGrantStore()
-	if name == hostCommandsPlugin {
+	if name == desktopclient.HostCommandsPlugin {
 		if always {
 			if project == "" {
-				return grants.grant(hostGrantPlugin+hostCommandsPlugin, hostCommandsPermissions)
+				return grants.Grant(desktopclient.HostGrantPlugin+desktopclient.HostCommandsPlugin, desktopclient.HostCommandsPermissions)
 			}
 			// Legacy per-project grant path remains supported when a specific
 			// open project folder is passed.
@@ -361,14 +363,14 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 			if !ok {
 				return usererror.Russian("Выберите один из открытых проектов.")
 			}
-			return grants.grant(hostGrantProject+real, []string{"commands"})
+			return grants.Grant(desktopclient.HostGrantProject+real, []string{"commands"})
 		}
 		s.closeHostTools()
 		var err error
 		if project == "" {
-			err = errors.Join(grants.revokePlugin(hostCommandsPlugin), grants.revokeProjects())
+			err = errors.Join(grants.RevokePlugin(desktopclient.HostCommandsPlugin), grants.RevokeProjects())
 		} else {
-			err = grants.revoke(hostGrantProject + project)
+			err = grants.Revoke(desktopclient.HostGrantProject + project)
 		}
 		if err != nil {
 			return err
@@ -379,7 +381,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 		return usererror.Russian("Недопустимое имя плагина.")
 	}
 	if !always {
-		if err := grants.revokePlugin(name); err != nil {
+		if err := grants.RevokePlugin(name); err != nil {
 			return err
 		}
 		s.closeHostTools()
@@ -389,7 +391,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	if err != nil || manifest.Name != name {
 		return usererror.Russian("Плагин не найден.")
 	}
-	return grants.grant(hostGrantPlugin+name, manifest.Permissions)
+	return grants.Grant(desktopclient.HostGrantPlugin+name, manifest.Permissions)
 }
 
 func (s *Server) recordHostPluginOn(name string, on bool) error {
@@ -474,8 +476,8 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		russianHTTPError(w, "Сервис завершает работу", http.StatusServiceUnavailable)
 		return
 	}
-	commandsSwitch := body.Plugin == hostCommandsPlugin && body.On != nil
-	if body.Plugin == hostCommandsPlugin && body.Always != nil && *body.Always &&
+	commandsSwitch := body.Plugin == desktopclient.HostCommandsPlugin && body.On != nil
+	if body.Plugin == desktopclient.HostCommandsPlugin && body.Always != nil && *body.Always &&
 		(commandsSwitch && !*body.On || body.Enabled != nil && !*body.Enabled) {
 		russianHTTPError(w, "Нельзя выдать разрешение одновременно с отключением режима хоста.", http.StatusBadRequest)
 		return
@@ -484,14 +486,14 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		next.HostTools = *body.Enabled
 		if !next.HostTools {
-			next.HostPluginsOff = pluginOffList(next, hostCommandsPlugin, false)
+			next.HostPluginsOff = pluginOffList(next, desktopclient.HostCommandsPlugin, false)
 		}
 	}
 	if commandsSwitch {
-		next.HostPluginsOff = pluginOffList(next, hostCommandsPlugin, *body.On)
+		next.HostPluginsOff = pluginOffList(next, desktopclient.HostCommandsPlugin, *body.On)
 	}
 	if commandsSwitch && !*body.On || body.Enabled != nil && !*body.Enabled {
-		if err := s.setHostPluginAlways(hostCommandsPlugin, "", false); err != nil {
+		if err := s.setHostPluginAlways(desktopclient.HostCommandsPlugin, "", false); err != nil {
 			requestError(w, err)
 			return
 		}
@@ -511,7 +513,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grantAfterStart := body.Plugin == hostCommandsPlugin && body.Always != nil && *body.Always
+	grantAfterStart := body.Plugin == desktopclient.HostCommandsPlugin && body.Always != nil && *body.Always
 	if body.Plugin != "" && body.Always != nil && !grantAfterStart {
 		if err := s.setHostPluginAlways(body.Plugin, body.Project, *body.Always); err != nil {
 			requestError(w, err)
@@ -554,7 +556,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		}
 		// A plugin installed again later starts turned on, and asks again.
 		_ = s.recordHostPluginOn(body.Remove, true)
-		_ = s.hostGrantStore().revokePlugin(body.Remove)
+		_ = s.hostGrantStore().RevokePlugin(body.Remove)
 		s.forgetPluginSettings(body.Remove)
 		s.bundledPlugins().markDismissed(body.Remove, true)
 	}
@@ -592,6 +594,73 @@ type hostMarketCache struct {
 	entries []hostbridge.MarketEntry
 	fetched time.Time
 	err     error
+}
+
+type marketStatsCall struct {
+	done    chan struct{}
+	counts  map[string]int64
+	fetched time.Time
+	err     error
+}
+
+// hostMarketStatsCache holds optional download counts independently from
+// hostMarketCache and never holds mu across network I/O.
+type hostMarketStatsCache struct {
+	mu       sync.Mutex
+	counts   map[string]int64
+	fetched  time.Time
+	err      error
+	inFlight *marketStatsCall
+}
+
+func (c *hostMarketStatsCache) snapshot() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.counts)
+}
+
+func (s *Server) hostMarketStatsEntries(ctx context.Context, refresh bool) (map[string]int64, time.Time, error) {
+	cache := &s.hostMarketStats
+	cache.mu.Lock()
+	if !refresh && !cache.fetched.IsZero() && time.Since(cache.fetched) < hostMarketMaxAge {
+		counts, fetched, err := maps.Clone(cache.counts), cache.fetched, cache.err
+		cache.mu.Unlock()
+		return counts, fetched, err
+	}
+	if !refresh && cache.inFlight != nil {
+		call, counts, fetched := cache.inFlight, maps.Clone(cache.counts), cache.fetched
+		cache.mu.Unlock()
+		select {
+		case <-call.done:
+			return maps.Clone(call.counts), call.fetched, call.err
+		case <-ctx.Done():
+			return counts, fetched, ctx.Err()
+		}
+	}
+	call := &marketStatsCall{done: make(chan struct{})}
+	cache.inFlight = call
+	cache.mu.Unlock()
+
+	// Every caller shares this read and its cached result: the request that
+	// happened to start it going away must not end it. FetchStats has its
+	// own timeout.
+	counts, err := hostbridge.CommunityMarket.FetchStats(context.WithoutCancel(ctx), hostMarketClient())
+
+	cache.mu.Lock()
+	if err == nil {
+		cache.counts = counts
+	}
+	cache.err = err
+	cache.fetched = time.Now()
+	call.counts = maps.Clone(cache.counts)
+	call.fetched = cache.fetched
+	call.err = err
+	if cache.inFlight == call {
+		cache.inFlight = nil
+	}
+	close(call.done)
+	cache.mu.Unlock()
+	return maps.Clone(call.counts), call.fetched, call.err
 }
 
 const hostMarketMaxAge = 5 * time.Minute
@@ -649,12 +718,9 @@ type hostMarketEntryView struct {
 	Platforms []string `json:"platforms,omitempty"`
 	// Source is the open-source project the plugin is built on.
 	Source *hostbridge.Source `json:"source,omitempty"`
+	// Downloads is the cumulative download count from the market stats table.
+	Downloads int64 `json:"downloads,omitempty"`
 }
-
-const (
-	hostPluginIconPath = "/api/host-tools/icon"
-	hostPluginIconCSP  = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-)
 
 // hostPluginIcon serves a plugin's picture: of the installed plugin, or with
 // market=1 the one the community list names. Pictures come from plugin
@@ -687,13 +753,14 @@ func (s *Server) hostPluginIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", hostPluginIconCSP)
+	w.Header().Set("Content-Security-Policy", desktopclient.HostPluginIconCSP)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	_, _ = w.Write(data)
 }
 
 func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 	entries, fetched, err := s.hostMarketEntries(r.Context(), r.URL.Query().Get("refresh") == "1")
+	downloads := s.hostMarketStats.snapshot()
 	view := struct {
 		Source  string `json:"source"`
 		Fetched string `json:"fetched"`
@@ -718,7 +785,7 @@ func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 		item := hostMarketEntryView{Name: entry.Name, DisplayName: entry.DisplayName, Version: entry.Version, Description: entry.Description, Author: entry.Author, I18n: entry.I18n,
 			Permissions: entry.Permissions, Categories: hostbridge.ShownCategories(entry.Categories), Kind: entry.Kind, Contributes: hostContributes(entry.Contributes), Problem: hostPluginUnavailable(unavailable),
 			Supported: entry.Supported() && unavailable == "", Bytes: entry.Bytes, Icon: entry.Icon != "",
-			Runtime: entry.Runtime, Platforms: platforms, Source: entry.Source}
+			Runtime: entry.Runtime, Platforms: platforms, Source: entry.Source, Downloads: downloads[entry.Name]}
 		if manifest, err := hostbridge.LoadManifest(filepath.Join(s.hostPluginDir(), entry.Name)); err == nil {
 			item.InstalledVersion = manifest.Version
 			item.Update = manifest.Version != entry.Version
@@ -732,6 +799,24 @@ func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 		s.refreshGuestMarketCatalogAsync()
 	}
 	jsonReply(w, view)
+}
+
+func (s *Server) getHostMarketStats(w http.ResponseWriter, r *http.Request) {
+	counts, fetched, err := s.hostMarketStatsEntries(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		diagnostics.Log("warn", "host-tools", fmt.Sprintf("market stats error=%v", err))
+	}
+	if counts == nil {
+		counts = map[string]int64{}
+	}
+	reply := struct {
+		Fetched   string           `json:"fetched,omitempty"`
+		Downloads map[string]int64 `json:"downloads"`
+	}{Downloads: counts}
+	if !fetched.IsZero() {
+		reply.Fetched = fetched.UTC().Format(time.RFC3339)
+	}
+	jsonReply(w, reply)
 }
 
 // installFromMarket installs the named plugin from the community list. With

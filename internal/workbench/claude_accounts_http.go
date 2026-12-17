@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -29,19 +30,9 @@ func (e *accountProbeError) Unwrap() error { return e.cause }
 
 var errClaudeAccessLost = usererror.Russian("Cage заблокирован. Разблокируйте приложение.")
 
-type claudeAccountInput struct {
-	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
-	Action                  string            `json:"action"`
-	Identity                string            `json:"identity"`
-	ID                      string            `json:"id"`
-	Name                    *string           `json:"name,omitempty"`
-	Label                   string            `json:"label"`
-	Enabled                 *bool             `json:"enabled"`
-	HandoffGroup            *string           `json:"handoff_group"`
-	Scheduling              *claudeScheduling `json:"scheduling"`
-	Order                   []string          `json:"order"`
-}
+type claudeSchedulingUpdate = controlapi.ClaudeSchedulingUpdate
+
+type claudeAccountInput = controlapi.ClaudeAccountInput
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("panel") == "visible" {
@@ -71,7 +62,11 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "join":
 		err = s.joinClaudeDefault(r.Context(), input.Identity)
 	case "cancel":
-		_, err = s.cancelClaudeDraft(input.ID)
+		var list claudeAccountList
+		list, err = s.cancelClaudeDraft(input.ID)
+		if err == nil && list.PendingLogin == input.ID {
+			err = s.cancelPendingLogin(r.Context(), input.ID)
+		}
 	case "delete":
 		_, err = s.deleteClaudeAccount(r.Context(), input.ID)
 	case "usage_panel":
@@ -90,38 +85,33 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "refresh", "refresh_default":
 		err = s.refreshClaudeUsage(r.Context(), input)
 	case "update", "scheduling":
-		if input.ProxyNodeID != nil {
-			s.op.Lock()
-			defer s.op.Unlock()
-		}
 		m := &s.claudeAccounts
-		m.mu.Lock()
-		list, loadErr := s.loadClaudeAccounts()
-		err = loadErr
-		// Wait for a usage lookup on the previous route, then reload its result.
-		for err == nil && input.ProxyNodeID != nil {
-			a := list.find(input.ID)
-			if a == nil {
-				break
-			}
-			active := m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
-			if active == nil {
-				break
-			}
-			m.mu.Unlock()
-			select {
-			case <-active.done:
-			case <-r.Context().Done():
+		var list claudeAccountList
+		if input.ProxyNodeID != nil {
+			list, err = s.lockAccountRoute(r.Context(), input.ID, false)
+			if err != nil {
+				if r.Context().Err() == nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+				}
 				return
 			}
+		} else {
 			m.mu.Lock()
 			list, err = s.loadClaudeAccounts()
 		}
 		if err == nil && input.Action == "scheduling" {
-			if input.Scheduling == nil || !input.Scheduling.valid() {
+			update := input.Scheduling
+			if update.Mode != nil {
+				list.Scheduling.Mode = *update.Mode
+			}
+			if update.SwitchPolicy != nil {
+				list.Scheduling.SwitchPolicy = *update.SwitchPolicy
+			}
+			if update.ManualUsageOnly != nil {
+				list.Scheduling.ManualUsageOnly = *update.ManualUsageOnly
+			}
+			if !list.Scheduling.valid() || (update == (claudeSchedulingUpdate{}) && input.Order == nil) {
 				err = usererror.Russian("Выберите допустимый режим распределения и настройки переключения.")
-			} else {
-				list.Scheduling = *input.Scheduling
 			}
 			if err == nil && input.Order != nil {
 				if len(input.Order) != len(list.Accounts) {
@@ -153,6 +143,9 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			err = s.saveClaudeAccounts(list)
 		}
 		m.mu.Unlock()
+		if input.ProxyNodeID != nil {
+			s.op.Unlock()
+		}
 	default:
 		err = usererror.Russian("Неизвестная операция с аккаунтом Claude.")
 	}
@@ -161,6 +154,34 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.listClaudeAccounts(w, r)
+}
+
+// A legacy pending login has no draft card. The CLI may have completed while
+// the controller was offline. Reconcile that directory before reporting success.
+func (s *Server) cancelPendingLogin(ctx context.Context, id string) error {
+	s.mu.Lock()
+	ready := s.ready && !s.guestUpdateRequired
+	s.mu.Unlock()
+	if !ready {
+		return errTerminalNotReady
+	}
+	if s.claudeLoginActive(id) {
+		return errors.New("请先结束该账号的登录或工作终端，再撤销添加")
+	}
+	if err := s.confirmClaudeLogin(ctx, id); err != nil {
+		return err
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return err
+	}
+	if list.PendingLogin == id {
+		return errors.New("环境正在处理其他操作，请稍后重试")
+	}
+	if a := list.find(id); a != nil && a.Email != "" {
+		return errors.New("已绑定的账号可以暂停参与分配，不能撤销添加")
+	}
+	return nil
 }
 
 // Terminal admission holds op through publication. Cancellation must not
@@ -206,13 +227,11 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if s.accountDesktopsSupported() && s.vmRunning() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+id+".service")
+		stopped, err := s.accountDesktopsStopped(ctx, &list, a)
 		if err != nil {
 			return list, usererror.Russian("Не удалось подтвердить, что Desktop закрыт. Подключитесь к среде заново перед отменой добавления.")
 		}
-		switch strings.TrimSpace(string(state)) {
-		case "inactive", "failed":
-		default:
+		if !stopped {
 			if a.BrowserProfile {
 				return list, errors.New("请先关闭账号浏览器和 Desktop。")
 			}
@@ -262,6 +281,46 @@ func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string)
 	}
 }
 
+// lockAccountRoute returns the latest registry with op and the account lock
+// held on success. A lookup on the old route must finish first, but while it
+// runs unrelated operations can proceed. Both locks are released on error.
+func (s *Server) lockAccountRoute(ctx context.Context, id string, try bool) (claudeAccountList, error) {
+	m := &s.claudeAccounts
+	for {
+		if try {
+			if !s.op.TryLock() {
+				return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
+			}
+		} else {
+			s.op.Lock()
+		}
+		m.mu.Lock()
+		list, err := s.loadClaudeAccounts()
+		if err == nil {
+			err = ctx.Err()
+		}
+		var active *claudeUsageCall
+		if err == nil {
+			if a := list.find(id); a != nil {
+				active = m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
+			}
+			if active == nil {
+				return list, nil
+			}
+		}
+		m.mu.Unlock()
+		s.op.Unlock()
+		if err != nil {
+			return list, err
+		}
+		select {
+		case <-active.done:
+		case <-ctx.Done():
+			return list, errors.New("账号状态检查尚未结束，请稍后重试")
+		}
+	}
+}
+
 // Removes a Claude account from Cage's registry and scheduling while preserving
 // guest CLI history and files. Refuses while terminals, mobile CLI turns,
 // Desktop services, or network namespace processes are still using it.
@@ -269,39 +328,13 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 	if !validClaudeID(id) {
 		return claudeAccountList{}, usererror.Russian("Аккаунт для удаления не найден.")
 	}
-	if !s.op.TryLock() {
-		return claudeAccountList{}, usererror.Russian("Среда занята другой операцией. Повторите попытку позже.")
-	}
-	defer s.op.Unlock()
-	m := &s.claudeAccounts
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	list, err := s.loadClaudeAccounts()
+	list, err := s.lockAccountRoute(ctx, id, true)
 	if err != nil {
 		return list, err
 	}
-	for {
-		a := list.find(id)
-		if a == nil {
-			return list, nil
-		}
-		active := m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
-		if active == nil {
-			break
-		}
-		m.mu.Unlock()
-		select {
-		case <-active.done:
-		case <-ctx.Done():
-			m.mu.Lock()
-			return list, usererror.Russian("Проверка аккаунта ещё идёт. Повторите попытку позже.")
-		}
-		m.mu.Lock()
-		list, err = s.loadClaudeAccounts()
-		if err != nil {
-			return list, err
-		}
-	}
+	defer s.op.Unlock()
+	m := &s.claudeAccounts
+	defer m.mu.Unlock()
 	a := list.find(id)
 	if a == nil {
 		return list, nil
@@ -391,7 +424,12 @@ func (s *Server) recoverClaudePending(ctx context.Context, id string, force bool
 	if !force && recent {
 		return nil
 	}
-	return s.refreshClaudeAccount(ctx, id)
+	// A new login is about to reuse the directory. A background recovery,
+	// however, must also settle a confirmed signed-out attempt.
+	if force {
+		return s.refreshClaudeAccount(ctx, id)
+	}
+	return s.refreshClaude(ctx, id, true)
 }
 
 func (s *Server) pollClaudeAccounts(list claudeAccountList) {
@@ -409,10 +447,28 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 		m.mu.Unlock()
 		return
 	}
+	// A slow response can finish after a different window saved its
+	// preference. Choose and claim the next login check under the same lock.
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		m.mu.Unlock()
+		return
+	}
 	id := ""
 	var oldest time.Time
 	for _, a := range list.Accounts {
 		attempt := m.attempted[a.ID]
+		// A login may have completed just before the controller stopped.
+		// Check an unbound profile once after restart, never during login.
+		if a.browserDraft() && attempt.IsZero() && !s.claudeLoginActive(a.ID) {
+			id = a.ID
+			break
+		}
+		// A user-initiated login can still finish in manual mode. Skip
+		// routine checks of other accounts.
+		if list.Scheduling.ManualUsageOnly {
+			continue
+		}
 		if m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && a.Source != "default" && !a.CodeUnlinked && a.Enabled && now.Sub(attempt) >= time.Minute && (id == "" || attempt.Before(oldest)) {
 			id, oldest = a.ID, attempt
 		}
@@ -440,7 +496,7 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 	}
 	go func() {
 		defer finish()
-		s.runClaudeRefresh(ctx, id, guestID, call, false)
+		s.runClaudeRefresh(ctx, id, guestID, call, id == list.PendingLogin)
 	}()
 }
 
@@ -468,6 +524,27 @@ func (m *claudeAccountManager) finish(id string, call *claudeRefresh, err error)
 
 // A poll begun before login completed might have observed the previous
 // identity. Wait for it before requesting a post-login observation.
+func (s *Server) finishAccountLogin(session *terminalSession) {
+	session.mu.Lock()
+	id, notice := session.claudeAccountID, session.loginNotice
+	failed := session.browserInstanceID != "" && (!session.exitOK || session.dismissed)
+	session.mu.Unlock()
+	// Reauthorization can leave old credentials valid. A persistent browser
+	// has its own account already and no pending draft to resolve on failure.
+	if failed {
+		m := &s.claudeAccounts
+		m.mu.Lock()
+		if m.loginAccount == id {
+			m.loginNotice = notice
+		}
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 2*claudeAccountProbeTimeout)
+	defer cancel()
+	_ = s.confirmClaudeLogin(ctx, id)
+}
+
 func (s *Server) confirmClaudeLogin(ctx context.Context, id string) error {
 	m := &s.claudeAccounts
 	err := s.refreshClaude(ctx, id, true)
@@ -648,16 +725,26 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 					notice = "已保存 Claude 账号，可在创建实例时选择"
 				}
 				list.PendingLogin, list.PendingProxyNode = "", ""
+			case reading.LoggedIn:
+				// The CLI has credentials but could not verify the identity.
+				// Do not discard or reuse that profile for a different login.
+				err = errors.New("尚未确认 Claude 账号身份，已保留登录记录，请稍后重新检查")
 			case finished:
-				notice = "本次登录未完成，没有添加账号"
 				// A new attempt may already be entering this guest profile.
 				// Keep its ID unless terminal admission is certainly idle.
 				if s.op.TryLock() {
 					if !s.claudeLoginActive(id) {
 						list.PendingLogin, list.PendingProxyNode = "", ""
+						notice = "本次登录未完成，没有添加账号"
 						discard = true
 					}
 					s.op.Unlock()
+				}
+				if !discard {
+					// Admission or shutdown overlapped this check. Let the next
+					// idle panel read recheck the identity without the poll delay.
+					delete(m.attempted, id)
+					return
 				}
 			}
 		} else if a := list.find(id); a != nil && a.BrowserProfile {

@@ -16,27 +16,39 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
-	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
+// Terminals is absent from services that predate it.
 type hostCLIStatus struct {
-	Ready         bool  `json:"ready"`
-	Running       bool  `json:"vm_running"`
-	NetworkOpen   *bool `json:"network_open"`
-	NetworkPaused bool  `json:"network_paused"`
-	Job           Job   `json:"job"`
+	Ready         bool            `json:"ready"`
+	Running       bool            `json:"vm_running"`
+	NetworkOpen   *bool           `json:"network_open"`
+	NetworkPaused bool            `json:"network_paused"`
+	Job           Job             `json:"job"`
+	Terminals     *terminalCounts `json:"terminals,omitempty"`
+}
+
+// cliTerminalLine reports the listed terminals; empty when there is no count.
+func cliTerminalLine(c *terminalCounts) string {
+	if c == nil || c.Running == 0 && c.Ended == 0 {
+		return ""
+	}
+	return fmt.Sprintf("终端：运行中 %d 个（Claude %d 个，本机终端控制 %d 个），已结束 %d 个。", c.Running, c.Claude, c.HostControlled, c.Ended)
 }
 
 const cliServiceRunning = "Фоновая служба Cage работает."
 const cliStatusPath = "/api/status?view=runtime"
 
-func cliCall(ctx context.Context, c *controllerClient, method, path string, in, out any) error {
-	code, reason, err := c.callReason(ctx, method, path, in, out)
+func cliCall(ctx context.Context, c *desktopclient.Controller, method, path string, in, out any) error {
+	code, reason, err := c.CallReason(ctx, method, path, in, out)
 	if err != nil {
 		return err
 	}
@@ -49,7 +61,7 @@ func cliCall(ctx context.Context, c *controllerClient, method, path string, in, 
 	return &AgentError{HTTPStatus: code, Message: reason}
 }
 
-func waitCLIJob(ctx context.Context, c *controllerClient, job Job, allowOffline bool) error {
+func waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allowOffline bool) error {
 	if job.ID == "" {
 		return usererror.Russian("Бэкенд не вернул идентификатор задачи среды.")
 	}
@@ -77,13 +89,13 @@ func waitCLIJob(ctx context.Context, c *controllerClient, job Job, allowOffline 
 	return nil
 }
 
-func runCLILifecycle(ctx context.Context, c *controllerClient, action string, allowOffline bool) error {
+func runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action string, allowOffline bool) error {
 	var job Job
 	path := "/api/" + action
 	var input any = struct{}{}
 	if action == "rebuild" {
 		path = "/api/start"
-		input = map[string]string{"reset_disk_token": hostCLIProof(c.record.Token)}
+		input = map[string]string{"reset_disk_token": hostCLIProof(c.Record.Token)}
 	}
 	if err := cliCall(ctx, c, "POST", path, input, &job); err != nil {
 		var e *AgentError
@@ -113,7 +125,7 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	if windowOnly {
 		windowSetting = "1"
 	}
-	launchEnv := []string{cage.ConfigEnv + "=" + config, desktopWindowOnlyEnv + "=" + windowSetting}
+	launchEnv := []string{cage.ConfigEnv + "=" + config, desktopclient.DesktopWindowOnlyEnv + "=" + windowSetting}
 	var command string
 	var args []string
 	switch runtime.GOOS {
@@ -138,16 +150,16 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	if _, err = os.Stat(command); err != nil {
 		return usererror.Russian("Не удалось найти установленное окно Cage.")
 	}
-	return startDetached(windowVisible, func() *exec.Cmd {
+	return desktopclient.StartDetached(desktopclient.WindowVisible, func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
-		cmd.Env = append(os.Environ(), launchEnv...)
+		cmd.Env = append(workloadEnv(), launchEnv...)
 		return cmd
 	})
 }
 
 // A freshly opened desktop may still be on its environment chooser. Select
 // the local workload with the same generation checks as the native window.
-func showHostCLIDesktop(ctx context.Context, config string, workload *controllerClient) error {
+func showHostCLIDesktop(ctx context.Context, config string, workload *desktopclient.Controller) error {
 	if err := launchHostCLIDesktop(config, false); err != nil {
 		return err
 	}
@@ -155,15 +167,15 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 	defer cancel()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	var desktop *controllerClient
+	var desktop *desktopclient.Controller
 	defer func() {
 		if desktop != nil {
-			desktop.close()
+			desktop.Close()
 		}
 	}()
 	for {
 		if desktop == nil {
-			desktop, _ = agentConnectTarget(ctx, config, AgentTarget{Scope: "desktop"})
+			desktop, _ = desktopclient.AgentConnectTarget(ctx, config, desktopclient.AgentTarget{Scope: "desktop"})
 		}
 		if desktop != nil {
 			var view ClientContext
@@ -177,8 +189,8 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 				// A hidden window may still point at the controller replaced by
 				// restart. Probe its selected generation before showing login.
 				selected := *desktop
-				selected.connectionID = view.ConnectionID
-				code, err := selected.callContext(ctx, "GET", "/api/account", nil, nil)
+				selected.ConnectionID = view.ConnectionID
+				code, err := selected.CallContext(ctx, "GET", "/api/account", nil, nil)
 				if err != nil {
 					return err
 				}
@@ -187,7 +199,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 					if err != nil {
 						return err
 					}
-					workload.close()
+					workload.Close()
 					*workload = *next
 					return nil
 				}
@@ -195,7 +207,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 					return fmt.Errorf("не удалось подтвердить локальное подключение окна Cage (HTTP %d)", code)
 				}
 			}
-			input := switchRequest{Mode: "local", ConnectionID: view.ConnectionID}
+			input := desktopclient.SwitchRequest{Mode: "local", ConnectionID: view.ConnectionID}
 			path := ""
 			if view.Candidate == nil {
 				path = "candidate"
@@ -210,7 +222,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 				}
 			}
 			if path != "" {
-				code, reason, err := desktop.callReason(ctx, "POST", "/api/client/"+path, input, nil)
+				code, reason, err := desktop.CallReason(ctx, "POST", "/api/client/"+path, input, nil)
 				if err != nil {
 					return err
 				}
@@ -231,7 +243,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *controller
 	}
 }
 
-func cliWorkbenchAccessHint(ctx context.Context, c *controllerClient) (string, error) {
+func cliWorkbenchAccessHint(ctx context.Context, c *desktopclient.Controller) (string, error) {
 	var account accountView
 	if err := cliCall(ctx, c, "GET", "/api/account", nil, &account); err != nil {
 		return "", err
@@ -244,21 +256,21 @@ func cliWorkbenchAccessHint(ctx context.Context, c *controllerClient) (string, e
 
 // Resume only a trust grant the user already enabled. The same service that
 // verifies the private local credential also enforces an explicit manual lock.
-func cliResumeTrusted(ctx context.Context, c *controllerClient) bool {
+func cliResumeTrusted(ctx context.Context, c *desktopclient.Controller) bool {
 	var account accountView
 	if cliCall(ctx, c, "GET", "/api/account", nil, &account) != nil || account.RequireAuthentication || (!account.TrustedLocal && !account.TrustedLogin) {
 		return false
 	}
-	local, err := c.localControl(ctx, "status", desktopLocalRequest{})
+	local, err := localControl(c, ctx, "status", desktopLocalRequest{})
 	if err != nil {
 		return false
 	}
-	var reply trustedLoginReply
-	in := trustedLoginRequest{Action: "resume", Token: c.record.Token, InstanceID: local.InstanceID}
+	var reply desktopclient.TrustedLoginReply
+	in := desktopclient.TrustedLoginRequest{Action: "resume", Token: c.Record.Token, InstanceID: local.InstanceID}
 	return cliCall(ctx, c, "POST", "/api/desktop-local/trusted-login", in, &reply) == nil && reply.Error == ""
 }
 
-func cliWaitAccess(ctx context.Context, c *controllerClient, config string, interactive, needsEnvironment bool, stderr io.Writer) (status hostCLIStatus, err error) {
+func cliWaitAccess(ctx context.Context, c *desktopclient.Controller, config string, interactive, needsEnvironment bool, stderr io.Writer) (status hostCLIStatus, err error) {
 	shown, triedTrust := false, false
 	for {
 		err = cliCall(ctx, c, "GET", cliStatusPath, nil, &status)
@@ -310,7 +322,7 @@ func cliWaitAccess(ctx context.Context, c *controllerClient, config string, inte
 	}
 }
 
-func connectHostCage(ctx context.Context, config string, ensure bool) (*controllerClient, error) {
+func connectHostCage(ctx context.Context, config string, ensure bool) (*desktopclient.Controller, error) {
 	if ensure {
 		start, cancel := context.WithTimeout(ctx, 40*time.Second)
 		err := AgentStartService(start, config)
@@ -319,17 +331,17 @@ func connectHostCage(ctx context.Context, config string, ensure bool) (*controll
 			return nil, err
 		}
 	}
-	c, err := agentConnect(ctx, config)
+	c, err := desktopclient.AgentConnect(ctx, config)
 	if err == nil {
-		c.connectionID = "local"
-		c.client.Timeout = 2 * time.Minute
+		c.ConnectionID = "local"
+		c.HTTP.Timeout = 2 * time.Minute
 	}
 	return c, err
 }
 
 func stopHostCage(ctx context.Context, config string, interactive bool, stderr io.Writer) error {
 	profile := filepath.Dir(config)
-	free, err := controllerLockStatus(profile)
+	free, err := desktopclient.ControllerLockStatus(profile)
 	if err != nil {
 		return err
 	}
@@ -348,8 +360,8 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 	if err != nil {
 		return err
 	}
-	defer c.close()
-	view, err := c.localControl(ctx, "status", desktopLocalRequest{})
+	defer c.Close()
+	view, err := localControl(c, ctx, "status", desktopLocalRequest{})
 	if err != nil {
 		return err
 	}
@@ -363,7 +375,7 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 		if err = runCLILifecycle(ctx, c, "stop", false); err != nil {
 			return err
 		}
-		view, err = c.localControl(ctx, "status", desktopLocalRequest{})
+		view, err = localControl(c, ctx, "status", desktopLocalRequest{})
 		if err != nil {
 			return err
 		}
@@ -371,12 +383,29 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 	if !view.Known || view.Busy || view.Running || view.LiveTerminals != 0 {
 		return usererror.Russian("Локальные задачи или виртуальная машина всё ещё работают. Проверьте результат остановки.")
 	}
-	return c.releaseLocal(ctx, view.DesktopLocalStatus, false)
+	return releaseLocal(c, ctx, view.DesktopLocalStatus, false)
+}
+
+// HostCLIOptions are Cage's own settings for a host CLI invocation. They are
+// never forwarded to the guest program.
+type HostCLIOptions struct {
+	// CloseOnDisconnect ends an interactive `cage claude` session started by
+	// this invocation when the host terminal or client disconnects, instead of
+	// leaving it running for the workbench. Pipe and --print runs already end
+	// with their connection.
+	CloseOnDisconnect bool
 }
 
 // HostCLI is the entry point of the installed local command. Management
 // requests never create a project and the execution socket is pinned locally.
 func HostCLI(ctx context.Context, config, action string, args []string, in, out, errOut *os.File) (int, error) {
+	return HostCLIWithOptions(ctx, config, action, args, HostCLIOptions{}, in, out, errOut)
+}
+
+func HostCLIWithOptions(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
+	if options.CloseOnDisconnect && action != "run" {
+		return 2, errors.New("--cage-close-on-disconnect 只能用于 cage claude")
+	}
 	if action == "up" {
 		if err := launchHostCLIDesktop(config, true); err != nil {
 			return 1, err
@@ -419,7 +448,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		}
 	}
 	profile := filepath.Dir(config)
-	if action == "status" && controllerLockFree(profile) {
+	if action == "status" && desktopclient.ControllerLockFree(profile) {
 		running, err := controllerVMState(profile)
 		if err != nil {
 			return 1, err
@@ -436,7 +465,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	if err != nil {
 		return 1, err
 	}
-	defer c.close()
+	defer c.Close()
 	if action == "status" {
 		fmt.Fprintln(out, cliServiceRunning)
 	}
@@ -452,7 +481,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 				if err != nil {
 					return 1, err
 				}
-				local, err := c.localControl(ctx, "status", desktopLocalRequest{})
+				local, err := localControl(c, ctx, "status", desktopLocalRequest{})
 				if err != nil {
 					return 1, err
 				}
@@ -466,13 +495,20 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			}
 			return 1, err
 		}
+		terminals := cliTerminalLine(status.Terminals)
 		if status.Ready && status.Running {
 			fmt.Fprintln(out, "Среда Cage готова.")
+			if terminals != "" {
+				fmt.Fprintln(out, terminals)
+			}
 			return cliExchange(ctx, c, hostCLIRequest{Action: "account-status"}, in, out, errOut, out)
 		} else if status.Running {
 			fmt.Fprintln(out, "Среда Cage подготавливается.")
 		} else {
 			fmt.Fprintln(out, "Среда Cage остановлена.")
+		}
+		if terminals != "" {
+			fmt.Fprintln(out, terminals)
 		}
 		return 0, nil
 	}
@@ -560,7 +596,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 	}
-	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty}
+	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty, CloseOnDisconnect: tty && options.CloseOnDisconnect}
 	if tty {
 		cols, rows, _ := term.GetSize(int(out.Fd()))
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
@@ -584,16 +620,16 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	return code, err
 }
 
-func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRequest, stdin io.Reader, stdout, stderr io.Writer, console *os.File) (int, error) {
-	u, _ := url.Parse(controller.origin)
-	header := http.Header{"Origin": {controller.origin}}
-	header.Set(connectionHeader, "local")
-	header.Set(hostCLIHeader, hostCLIProof(controller.record.Token))
-	for _, cookie := range controller.client.Jar.Cookies(u) {
+func cliExchange(ctx context.Context, controller *desktopclient.Controller, in hostCLIRequest, stdin io.Reader, stdout, stderr io.Writer, console *os.File) (int, error) {
+	u, _ := url.Parse(controller.Origin)
+	header := http.Header{"Origin": {controller.Origin}}
+	header.Set(desktopclient.ConnectionHeader, "local")
+	header.Set(hostCLIHeader, hostCLIProof(controller.Record.Token))
+	for _, cookie := range controller.HTTP.Jar.Cookies(u) {
 		header.Add("Cookie", cookie.String())
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(controller.origin, "http")+"/api/host-cli", header)
+	ws, resp, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(controller.Origin, "http")+"/api/host-cli", header)
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()
@@ -608,6 +644,12 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
+	// Send only the calling terminal's color capability. The controller can
+	// outlive this terminal and have different environment variables.
+	if in.Action == "run" || in.Action == "run-by-name" {
+		color := os.Getenv("COLORTERM")
+		in.TrueColor = color == "truecolor" || color == "24bit"
+	}
 	if err = ws.WriteJSON(in); err != nil {
 		return 1, err
 	}

@@ -21,14 +21,14 @@ import (
 // Each process owns one ephemeral thread. No thread ID, cwd, executable or
 // permission setting comes from the guest.
 type codexConversation struct {
-	cmd            *exec.Cmd
-	cancel         context.CancelFunc
-	dir            string
-	input          *json.Encoder
-	lines          *bufio.Scanner
-	seq            int
-	thread         string
-	turn           string
+	cmd                 *exec.Cmd
+	cancel              context.CancelFunc
+	dir                 string
+	input               *json.Encoder
+	lines               *bufio.Scanner
+	seq                 int
+	thread              string
+	turn                string
 	approve             func(codexAppRequest) bool
 	approveNetwork      func(codexNetworkRequest) codexNetworkDecision
 	networkCwdAllowed   func(string) bool
@@ -135,7 +135,7 @@ func startCodexConversationMode(ctx context.Context, bin, project string, comput
 	args = append(args, codexAppServerArgs(dir, computerUse)...)
 	cmd := exec.CommandContext(life, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = codexEnv(os.Environ())
+	cmd.Env = codexEnv(workloadEnv())
 	cmd.WaitDelay = 2 * time.Second
 	w, err := cmd.StdinPipe()
 	var r io.ReadCloser

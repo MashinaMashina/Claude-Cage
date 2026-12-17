@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -52,7 +53,7 @@ func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
 		body, _ := json.Marshal(map[string]any{"kind": "image", "window": input.Window, "pid": input.PID, "surface": input.Surface})
 		result, err := s.guestFiles(ctx, "desktop", "POST", "/start", bytes.NewReader(body), "")
 		id, _ := result["id"].(string)
-		if err != nil || !browserFileID.MatchString(id) {
+		if err != nil || !desktopclient.BrowserFileID.MatchString(id) {
 			russianHTTPError(w, "Не удалось привязать место вставки. Нажмите на поле ввода снова. В старой гостевой среде сначала синхронизируйте компоненты.", http.StatusConflict)
 			return
 		}
@@ -78,7 +79,7 @@ func (s *Server) pasteInputCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if input.Target == "desktop" && browserFileID.MatchString(input.Transfer) {
+	if input.Target == "desktop" && desktopclient.BrowserFileID.MatchString(input.Transfer) {
 		body, _ := json.Marshal(map[string]string{"id": input.Transfer})
 		_, _ = s.guestFiles(ctx, "desktop", "POST", "/cancel", bytes.NewReader(body), "")
 	}
@@ -203,7 +204,7 @@ func (s *Server) imageInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Target == "desktop" {
-		if !browserFileID.MatchString(input.Transfer) {
+		if !desktopclient.BrowserFileID.MatchString(input.Transfer) {
 			russianHTTPError(w, "Место вставки изображения ещё не привязано. Снова нажмите на поле ввода и вставьте изображение.", http.StatusConflict)
 			return
 		}

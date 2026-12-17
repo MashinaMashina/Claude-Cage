@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	pendingBrowserLabel      = "待登录账号"
 	accountBrowserOpener     = "/usr/local/lib/desktop-auth-browser.py"
 	accountBrowserIPPage     = "https://api.ip.sb/ip"
 	accountBrowserClaudePage = "https://claude.ai/login"
@@ -43,7 +44,7 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	list, err := s.loadClaudeAccounts()
 	if err == nil {
 		var id string
-		id, err = s.configureAccountBrowser(r.Context(), &list, input.AccountID, input.Label, input.Node)
+		id, err = s.configureAccountBrowser(&list, input.AccountID, input.Label, input.Node)
 		if err == nil {
 			err = s.saveClaudeAccounts(list)
 		}
@@ -55,7 +56,7 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	requestError(w, err)
 }
 
-func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccountList, accountID, label, node string) (string, error) {
+func (s *Server) configureAccountBrowser(list *claudeAccountList, accountID, label, node string) (string, error) {
 	if accountID == "" {
 		label = strings.TrimSpace(label)
 		if !validClaudeLabel(label) {
@@ -73,34 +74,61 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 		list.Accounts = append(list.Accounts, claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label, ProxyNodeID: node})
 	}
 	a := list.find(accountID)
-	if a == nil || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {
+	if a == nil || a.DesktopDedicatedNetwork {
 		return "", usererror.Russian("Для создания браузера выберите отдельный аккаунт и его прокси-выход.")
 	}
 	if a.BrowserProfile {
-		return a.DesktopInstanceID, nil
+		return a.BrowserInstanceID, nil
 	}
 	if s.claudeLoginActive(a.ID) {
 		return "", usererror.Russian("Завершите вход в этот аккаунт перед включением браузера аккаунта.")
 	}
-	entry, err := list.createDesktop(a.ID)
-	if err != nil {
-		return "", err
-	}
-	if s.vmRunning() {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+entry.ID+".service")
-		if err != nil {
-			return "", usererror.Russian("Не удалось проверить состояние окна аккаунта. Браузер аккаунта не включён.")
-		}
-		switch strings.TrimSpace(string(state)) {
-		case "inactive", "failed":
-		default:
-			return "", usererror.Russian("Закройте Desktop этого аккаунта перед включением браузера аккаунта.")
+	id := a.DesktopInstanceID
+	if !validClaudeID(id) {
+		id = a.ID
+		if list.displayOwner(id) != nil || list.DesktopRedirects[id] != "" || id == list.PendingDesktop {
+			id = randomToken()[:24]
 		}
 	}
 	a.BrowserProfile = true
-	return entry.ID, nil
+	a.BrowserInstanceID = id
+	return id, nil
+}
+
+// First login reserves a distinct account before the CLI opens its URL.
+// A retry can reopen the same profile, even before the client knows the email.
+func (s *Server) prepareAccountBrowser(id, guest string) (claudeAccount, error) {
+	var empty claudeAccount
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return empty, err
+	}
+	a := list.find(id)
+	if a == nil {
+		if !validClaudeID(guest) || list.find(guest) != nil || (id != "" && (id != list.PendingLogin || id != guest)) {
+			return empty, errors.New("账号记录已变化，请重新选择账号")
+		}
+		a = &claudeAccount{ID: guest, Source: "managed", Status: "signed_out", Label: pendingBrowserLabel}
+		if id != "" {
+			a.ProxyNodeID = list.PendingProxyNode
+			list.PendingLogin, list.PendingProxyNode = "", ""
+		}
+		list.Accounts = append(list.Accounts, *a)
+		a = &list.Accounts[len(list.Accounts)-1]
+	}
+	if a.BrowserProfile {
+		return *a, nil
+	}
+	if _, err = s.configureAccountBrowser(&list, a.ID, "", ""); err != nil {
+		return empty, err
+	}
+	if err = s.saveClaudeAccounts(list); err != nil {
+		return empty, err
+	}
+	return *a, nil
 }
 
 // Check the node before opening an account window, using the egress gate's
@@ -124,7 +152,7 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 	if !a.BrowserProfile {
 		return usererror.Russian("У этого аккаунта нет отдельного профиля браузера.")
 	}
-	if err := s.changeAccountDesktop(ctx, a.DesktopInstanceID, a, "browser"); err != nil {
+	if err := s.changeAccountDesktop(ctx, a.BrowserInstanceID, a, "browser"); err != nil {
 		return err
 	}
 	return s.sendAccountBrowser(ctx, a, address)
@@ -133,12 +161,12 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 // Send the URL on stdin so SSH command arguments and sudo logs do not carry
 // official authorization links. The guest opens it in the account display.
 func (s *Server) sendAccountBrowser(parent context.Context, a claudeAccount, address string) error {
-	if !a.BrowserProfile || !validClaudeID(a.DesktopInstanceID) {
+	if !a.BrowserProfile || !validClaudeID(a.BrowserInstanceID) {
 		return usererror.Russian("Недопустимая конфигурация браузера аккаунта.")
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	command := "exec " + accountBrowserOpener + " --account-id " + a.DesktopInstanceID + " --stdin"
+	command := "exec " + accountBrowserOpener + " --account-id " + a.BrowserInstanceID + " --stdin"
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = strings.NewReader(address)
 	if err := cmd.Run(); err != nil {

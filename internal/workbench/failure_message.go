@@ -4,38 +4,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 const failureHelp = "在设置中导出诊断包，并附上出错时正在执行的操作。"
-
-var limaNameTooLong = regexp.MustCompile("\\binstance name [`'\"]?[a-z0-9_.-]+[`'\"]? too long\\b")
 
 // Only recognize known diagnostics. Unrecognized process output stays in the
 // existing operation log and never becomes an arbitrary user-facing message.
 func executionFailure(action string, err error, output string) error {
 	lower := strings.ToLower(output)
-	if strings.Contains(lower, "unix_path_max") ||
-		strings.Contains(lower, "vm name too long") ||
-		strings.Contains(output, cage.LimaSocketPathReason) ||
-		limaNameTooLong.MatchString(lower) {
-		return russianOperationFailure(action, "Путь к сокету виртуальной машины Lima слишком длинный", "Поместите конфигурацию Cage в локальный каталог с более коротким путём и повторите попытку. Если вы вручную перенесли хранилище среды через ссылку, используйте локальный каталог с более коротким путём.", err)
+	if strings.Contains(output, containerenv.ErrShareStartup.Error()) {
+		return usererror.New(action, containerenv.ErrShareStartup.Error(), "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。", err)
 	}
-	if reason, next, ok := imageDownloadFailure(output); ok {
-		return russianOperationFailure(action, reason, next, err)
-	}
-	if strings.Contains(output, vm.DirectoryProbeFailure) {
-		return russianOperationFailure(action, "После нескольких проверок не удалось подтвердить доступ к каталогам внутри среды", "Повторите попытку позже. Если ошибка повторится, откройте «Сведения об операции» и посмотрите ошибку подключения.", err)
-	}
-	if strings.Contains(output, vm.ErrStartPending.Error()) {
-		return russianOperationFailure(action, "Процесс управления виртуальной машиной ещё не готов. Состояние запуска пока не подтверждено", "Подождите. При повторном запуске Cage проверит существующий процесс. Если он не отвечает, откройте «Сведения об операции».", err)
+	if failure := startupFailure(action, err, output, lower); failure != nil {
+		return failure
 	}
 	for _, rule := range []struct {
 		patterns     []string
@@ -45,7 +32,6 @@ func executionFailure(action string, err error, output string) error {
 		{[]string{strings.ToLower(host.HypervisorLaunchUnchecked)}, "Гипервизор Windows не работает. Не удалось определить значение hypervisorlaunchtype для текущего запуска", "В терминале от имени администратора выполните bcdedit /enum, чтобы посмотреть hypervisorlaunchtype текущей загрузочной записи. Если указано Off, смените его на Auto и перезагрузите компьютер. Убедитесь, что в настройках прошивки включена аппаратная виртуализация и активирован компонент Windows Hypervisor Platform."},
 		{[]string{strings.ToLower(host.HypervisorPlatformMissing), strings.ToLower(host.HypervisorNotReady)}, "Виртуализация Windows ещё не готова", "Включите компонент «Платформа гипервизора Windows» в окне «Включение или отключение компонентов Windows». Убедитесь, что в настройках прошивки включена аппаратная виртуализация, затем перезагрузите компьютер."},
 		{[]string{"is still running, or lima cannot say"}, "Не удалось подтвердить остановку среды: состояние процессов среды отличается от ожидаемого. Например, процесс управления мог завершиться, пока виртуальная машина продолжает работать", "Cage сохранил среду. Повторите остановку. Если ошибка повторится, экспортируйте пакет диагностики в настройках. Не удаляйте каталог среды."},
-		{[]string{`qemu-img": executable file not found`, `qemu-img\": executable file not found`, `qemu-system-x86_64": executable file not found`, `qemu-system-x86_64\": executable file not found`, "lima needs 'qemu-"}, "Не найдены компоненты QEMU, необходимые для запуска виртуальной машины, например qemu-img", "Повторно запустите установщик Cage, чтобы восстановить комплект QEMU. При запуске Cage из WSL или скрипта убедитесь, что переменная PATHEXT содержит .EXE."},
 		{[]string{"base vm not found"}, "Нет базового шаблона для создания или сброса среды", "Сначала завершите установку среды. Сохраните диски существующих сред и не удаляйте личные данные."},
 		{[]string{"base vm setup did not complete"}, "Установка базового шаблона ещё не завершена", "Продолжите установку среды и повторите попытку. Сохраните диски существующих сред и не удаляйте личные данные."},
 		{[]string{"desktop file service state=failed"}, "Файловая служба Claude Desktop завершила работу", "Откройте Claude Desktop снова из Cage. Если приложение снова закроется, проверьте использование ресурсов в настройках и экспортируйте пакет диагностики."},
@@ -172,4 +158,12 @@ func (b *failureOutput) writer(dst io.Writer) io.Writer {
 		return b
 	}
 	return io.MultiWriter(dst, b)
+}
+
+func desktopInstallFailure(action string, err error, output, lower string) error {
+	if strings.Contains(output, "正在验证 Anthropic 安装源") &&
+		strings.Contains(lower, "the requested url returned error: 403") {
+		return usererror.New(action, "Claude Desktop 签名密钥下载被拒绝（HTTP 403）", "请检查所选代理能否访问 downloads.claude.ai，或在网络与代理设置中换一个节点后重试。", err)
+	}
+	return nil
 }

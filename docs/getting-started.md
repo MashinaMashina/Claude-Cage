@@ -10,7 +10,7 @@
 
 | 需要准备 | 说明 |
 |---|---|
-| 支持的平台与虚拟化 | Apple Silicon Mac 与 Intel Mac 需要 macOS 14+，Intel Mac 还需支持 VT-x 硬件虚拟化；Windows 10 22H2 / 11 x64 需要 Windows 虚拟机监控程序平台；Debian 12 / Ubuntu 22.04 / 24.04 x86_64 主机需要 KVM。Windows ARM64 和 Linux ARM64 暂不支持。 |
+| 支持的平台与虚拟化 | Apple Silicon Mac 与 Intel Mac 需要 macOS 14+，Intel Mac 还需支持 VT-x 硬件虚拟化；Windows 10 22H2 / 11 x64 需要 Windows 虚拟机监控程序平台；Debian 12 / Ubuntu 22.04 / 24.04 x86_64 主机需要 KVM。Ubuntu 24.04 ARM64 同样需要 KVM，可按 [Linux 指南](linux.md)从源码构建桌面包。Windows ARM64 暂不支持。 |
 | 可用的代理 | Clash/Mihomo 配置、v2rayN 具体节点的分享链接，或远程 HTTP/SOCKS5 节点。Cage 随附代理核心，不提供代理服务。 |
 | 自己的 Claude 使用资格 | 需要使用 Claude Code 时，在 Cage 内完成自己的授权。主机已有登录不会自动导入。 |
 
@@ -206,9 +206,13 @@ Desktop 的主机文件操作只接受已授权项目或已保存下载记录中
 
 ### 按键与剪贴板
 
+使用 Mac 按键习惯时，在 Cage 浏览器或远程 Claude Desktop 中按 `⌥←` 或 `⌥→` 按词移动，同时按住 Shift 可选词。按 `⌥⌫` 删除前一个词，按 `⌥⌦` 删除后一个词。浏览器的后退和前进请用工具栏按钮。
+
 “设置 → 通用”可以选择按键习惯。Mac 模式将网页和编辑器的 `⌘F`、`⌘Z`、`⌘⇧Z` 等映射为 Linux 对应的 Ctrl 组合；本机地址栏与设置输入框保留 Mac 操作。终端的 `Ctrl+C` 中断命令，`⌘C` 复制选中文本。
 
 Windows 和 Linux 默认采用 Ctrl 按键习惯，工作台快捷键中的 `⌘` 对应 `Ctrl`；终端复制粘贴使用 `Ctrl+Shift+C/V`，保留 `Ctrl+C` 中断命令。
+
+在 Mac 内置终端中编辑命令时，按 `⌘←` 或 `⌘→` 跳到行首或行尾，按 `⌥←` 或 `⌥→` 按词移动。`⌥⌫` 删除前一个词，`⌘⌫` 清空当前行。这些操作需要命令行程序支持相应的 Readline 按键。进入 Vim 等使用备用屏幕的程序后，保留原有按键。
 
 在 Claude Desktop、Claude Code 和普通终端的多行输入中，按 `Shift+Enter` 在当前输入内换行，按 `Enter` 提交消息或执行命令。网页和 Desktop 的目标输入框须支持多行；终端程序须支持多行粘贴或识别 Shift+Enter。Bash、zsh 启用多行粘贴时，换行不会执行已写好的命令；自行关闭此模式或使用其他终端程序时，行为取决于程序的按键支持。中文输入法仍在选择候选词时，回车先由输入法处理。
 

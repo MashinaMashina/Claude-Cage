@@ -3,7 +3,6 @@ package workbench
 import (
 	"context"
 	"fmt"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 type legacyProcessIdentity struct {
@@ -21,7 +23,7 @@ type legacyProcessIdentity struct {
 // Legacy controllers have no atomic handoff endpoint. This compatibility path
 // runs only after an explicit stop-and-update request, never during startup.
 // The private PID record alone is not authority to signal a process.
-func identifyLegacyController(profile string, record controlFile) (legacyProcessIdentity, error) {
+func identifyLegacyController(profile string, record desktopclient.ControlFile) (legacyProcessIdentity, error) {
 	refused := usererror.Russian("Не удалось подтвердить идентичность прежнего процесса бэкенда. Процессы не останавливались. Сохраните текущую среду и повторите обновление.")
 	if runtime.GOOS != "darwin" || record.PID <= 1 || record.PID == os.Getpid() {
 		return legacyProcessIdentity{}, refused

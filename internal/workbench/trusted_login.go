@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,38 +12,10 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
-
-// Only the local launcher possesses the controller token. Its independent
-// cookie jar carries this proof; the browser and SSH tickets never receive it.
-func trustedViewProof(token string) string {
-	digest := sha256.Sum256([]byte("trusted desktop view\x00" + token))
-	return hex.EncodeToString(digest[:])
-}
-func (s *Server) hasTrustedView(r *http.Request) bool {
-	c, err := r.Cookie(s.cookieName() + "-desktop")
-	return err == nil && equalSecret(c.Value, trustedViewProof(s.token))
-}
-
-// remoteDesktopProof authenticates a desktop client that established its
-// session via SSH server-entry. Browsers and paired phones never receive it.
-func remoteDesktopProof(token string) string {
-	digest := sha256.Sum256([]byte("trusted remote desktop\x00" + token))
-	return hex.EncodeToString(digest[:])
-}
-
-func (s *Server) hasRemoteDesktopView(r *http.Request) bool {
-	c, err := r.Cookie(s.cookieName() + "-remote-desktop")
-	return err == nil && equalSecret(c.Value, remoteDesktopProof(s.token))
-}
-
-// hasPluginControlView reports whether r comes from the local desktop window or
-// an SSH-authenticated desktop client gateway.
-func (s *Server) hasPluginControlView(r *http.Request) bool {
-	return s.hasTrustedView(r) || s.hasRemoteDesktopView(r)
-}
 
 func validTrustedID(id string) bool {
 	if id == "" {
@@ -54,67 +25,12 @@ func validTrustedID(id string) bool {
 	return len(id) == 64 && err == nil
 }
 
-type trustedLoginRequest struct {
-	Action       string `json:"action"`
-	ConnectionID string `json:"connection_id,omitempty"`
-	Token        string `json:"token,omitempty"`
-	InstanceID   string `json:"instance_id,omitempty"`
-	Password     string `json:"password,omitempty"`
-}
-
-// Domain errors travel as data through the authenticated launcher client, which
-// deliberately discards HTTP error bodies. Neither credential reaches the web UI.
-type trustedLoginReply struct {
-	Error string `json:"error,omitempty"`
-}
-
-func (d *desktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		russianHTTPError(w, "Требуется запрос POST.", 405)
-		return
-	}
-	var in trustedLoginRequest
-	if !readJSON(w, r, &in) {
-		return
-	}
-	d.change.Lock()
-	defer d.change.Unlock()
-	session, remote, err := d.acquire(in.ConnectionID)
-	local, ok := d.local.(*desktopLocal)
-	if err != nil || remote || !ok {
-		russianHTTPError(w, "Вернитесь в локальное рабочее пространство.", 409)
-		return
-	}
-	c, err := openController(local.profile)
-	if err != nil {
-		russianHTTPError(w, "Не удалось подключиться к локальному бэкенду.", 503)
-		return
-	}
-	defer c.close()
-	if c.origin != session.Origin {
-		russianHTTPError(w, "Локальный бэкенд изменился.", 409)
-		return
-	}
-	in.Token, in.InstanceID = c.record.Token, session.Manifest.InstanceID
-	var reply trustedLoginReply
-	status, err := c.callContext(r.Context(), "POST", "/api/desktop-local/trusted-login", in, &reply)
-	if err != nil || status != http.StatusOK {
-		russianHTTPError(w, "Локальный бэкенд не принял запрос входа. Убедитесь, что Cage обновлён.", 409)
-		return
-	}
-	if reply.Error != "" {
-		http.Error(w, reply.Error, 409)
-		return
-	}
-	jsonReply(w, map[string]bool{"ok": true})
-}
-
 func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
-	var in trustedLoginRequest
+	var in desktopclient.TrustedLoginRequest
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if s.account == nil || !equalSecret(in.Token, s.token) || in.InstanceID != s.instanceID {
+	if s.account == nil || !desktopclient.EqualSecret(in.Token, s.token) || in.InstanceID != s.instanceID {
 		http.Error(w, "Launcher refused", http.StatusUnauthorized)
 		return
 	}
@@ -125,7 +41,7 @@ func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer finish()
 	if in.Action == "create" {
-		jsonReply(w, trustedLoginReply{Error: "请先注册 Cage 用户名和密码，再开始安装"})
+		jsonReply(w, desktopclient.TrustedLoginReply{Error: "请先注册 Cage 用户名和密码，再开始安装"})
 		return
 	}
 	base, err := os.UserConfigDir()
@@ -138,7 +54,7 @@ func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.account.trustedLogin(in.Action, in.Password, filepath.Join(base, "Cage", "trusted-local"))
 	}
-	reply := trustedLoginReply{}
+	reply := desktopclient.TrustedLoginReply{}
 	if err != nil {
 		reply.Error = err.Error()
 	}

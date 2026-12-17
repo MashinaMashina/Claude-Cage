@@ -3,7 +3,6 @@ package workbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -14,54 +13,19 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-type Preferences struct {
-	ReuseClaudeLogin     bool `json:"reuse_claude_login"`
-	TransferAllowUnclean bool `json:"transfer_allow_unclean"`
-	BalancedDisplay      bool `json:"balanced_display"`
-	ProjectFileCache     bool `json:"project_file_cache"`
-	// HostTools lets Claude in the environment run commands on this computer.
-	HostTools bool `json:"host_tools,omitempty"`
-	// HostPluginsOff names the plugins the user turned off, separated by
-	// commas; "commands" is the built-in one. One string keeps preferences
-	// comparable.
-	HostPluginsOff        string `json:"host_plugins_off,omitempty"`
-	MobileRelay           string `json:"mobile_relay,omitempty"`
-	Workspace             string `json:"workspace"`
-	BrowserHomeURL        string `json:"browser_home_url"`
-	ClaudeTerminalCommand string `json:"claude_terminal_command"`
-	Keyboard              string `json:"keyboard"`
-	Clock12Hour           bool   `json:"clock_12_hour"`
-	AutoTimezone          bool   `json:"auto_timezone"`
-	AutoLanguage          bool   `json:"auto_language"`
-	// DebianMirror is the APT source policy for Debian guests, chosen in the
-	// install dialog after measuring the sources through the proxy. Empty
-	// keeps the guest default ("auto": official first); "nju" or "ustc" puts
-	// that mirror first.
-	DebianMirror string `json:"debian_mirror,omitempty"`
-	// InstallTLS12Compat caps curl at TLS 1.2 during guest installation and
-	// tool downloads for proxies that drop curl's TLS 1.3 ClientHello. Off by
-	// default; does not affect normal browsing or API connections.
-	InstallTLS12Compat bool `json:"install_tls12_compat,omitempty"`
-	// TLSClientHelloSplit splits large (>1000 byte) TLS ClientHello records
-	// across two writes with a short gap on outbound proxy tunnels, keeping
-	// full TLS 1.3 / post-quantum handshakes intact for proxy chains that drop
-	// large initial writes with EOF. Off by default.
-	TLSClientHelloSplit bool `json:"tls_client_hello_split,omitempty"`
-	// LocationIPInfoFallback lets ipinfo.io receive the measured exit IP
-	// after the five default location providers all fail. Off by default; its
-	// answer counts at country level only.
-	LocationIPInfoFallback bool `json:"location_ipinfo_fallback,omitempty"`
-}
+type Preferences = controlapi.Preferences
 
-func (p Preferences) locationOptions() exitpolicy.LookupOptions {
+func locationOptions(p Preferences) exitpolicy.LookupOptions {
 	return exitpolicy.LookupOptions{IPInfoFallback: p.LocationIPInfoFallback}
 }
 
@@ -121,7 +85,7 @@ func (s *Server) prepareEnvironment() error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
-	path, err = validateWorkspace(path, s.profile)
+	path, err = desktopclient.ValidateWorkspace(path, s.profile)
 	if err != nil {
 		return err
 	}
@@ -131,14 +95,14 @@ func (s *Server) prepareEnvironment() error {
 	}
 	if p.Workspace != "" && record.IdentityDirectory != "" && paths.Equal(paths.Host(p.Workspace), paths.Host(record.IdentityDirectory)) {
 		// A private legacy directory cannot remain an authorized project.
-		if _, err := validateWorkspace(p.Workspace, s.profile); err != nil {
+		if _, err := desktopclient.ValidateWorkspace(p.Workspace, s.profile); err != nil {
 			p.Workspace = ""
 		}
 	}
 	if p.Workspace == "" {
 		if saved, err := s.readSharedProjects(); err == nil {
 			for _, candidate := range saved.Paths {
-				if valid, err := validateWorkspace(candidate, s.profile); err == nil {
+				if valid, err := desktopclient.ValidateWorkspace(candidate, s.profile); err == nil {
 					p.Workspace = valid
 					break
 				}
@@ -154,20 +118,7 @@ func (s *Server) prepareEnvironment() error {
 	return nil
 }
 
-type Settings struct {
-	Preferences
-	DNSURL string `json:"dns_url"`
-	// Backup DoH endpoints tried through the selected proxy after dns_url,
-	// the opt-in second public provider, and numeric DoH endpoints that
-	// resolve proxy server names on the host network.
-	DNSFallbackURLs   []string        `json:"dns_fallback_urls"`
-	DNSPublicFallback bool            `json:"dns_public_fallback"`
-	DNSBootstrapURLs  []string        `json:"dns_bootstrap_urls"`
-	Timezone          string          `json:"timezone"`
-	Locale            string          `json:"locale"`
-	BrowserLanguage   string          `json:"browser_language"`
-	ExitPolicy        cage.ExitPolicy `json:"exit_policy"`
-}
+type Settings = controlapi.Settings
 type Location struct {
 	IP                       string                       `json:"ip"`
 	Country                  string                       `json:"country"`
@@ -187,34 +138,8 @@ type savedProfile struct {
 	Preferences Preferences `json:"preferences"`
 }
 
-func writePrivate(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err = host.EnsurePrivateDir(filepath.Dir(path)); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".cage-write-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = host.ProtectFile(f.Name()); err == nil {
-		_, err = f.Write(append(b, '\n'))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
-}
+func writePrivate(path string, v any) error { return desktopclient.WritePrivate(path, v) }
+
 func nonNil(list []string) []string {
 	if list == nil {
 		return []string{}
@@ -253,13 +178,18 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 		return c, p, usererror.Russian("Команда запуска Claude должна состоять из одной строки длиной не более 4096 байт.")
 	}
 	p.ClaudeTerminalCommand = claudeTerminalCommand(p)
+	egress, egressErr := managedproxy.NormalizeEgressInterface(p.EgressInterface)
+	if egressErr != nil {
+		return c, p, egressErr
+	}
+	p.EgressInterface = egress
 	p.BrowserHomeURL = strings.TrimSpace(browserHomeURL(p))
 	home, e := url.Parse(p.BrowserHomeURL)
 	if e != nil || home == nil || (home.Scheme != "https" && home.Scheme != "http") || home.Hostname() == "" || home.User != nil {
 		return c, p, usererror.Russian("Начальная страница должна иметь полный URL HTTP или HTTPS без имени пользователя и пароля.")
 	}
 	if p.Workspace != "" {
-		workspace, err := validateWorkspace(p.Workspace, profile)
+		workspace, err := desktopclient.ValidateWorkspace(p.Workspace, profile)
 		if err != nil {
 			return c, p, err
 		}
@@ -282,59 +212,6 @@ func mountableEnvironmentDir(dir string) error {
 		reason = "路径含有空格，Lima 无法把它共享进环境"
 	}
 	return errors.New("Cage 的内部传输目录 " + dir + " " + reason + "。该目录位于 Cage 配置目录旁，用户目录含空格（例如 Windows 账户名含空格）时就会出现。请把 Cage 配置目录移到不含空格的路径后再启动，步骤见故障排查文档“用户目录含空格时环境无法启动”。")
-}
-
-func validateWorkspace(path, profile string) (string, error) {
-	home, _ := os.UserHomeDir()
-	if strings.HasPrefix(path, "~/") {
-		path = filepath.Join(home, path[2:])
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", usererror.Russian("Недопустимый путь к проекту.")
-	}
-	abs, err = paths.Resolve(abs)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", usererror.Russian("Каталог проекта отсутствует или недоступен.")
-		}
-		reason := err
-		if pe := (*os.PathError)(nil); errors.As(err, &pe) {
-			reason = pe.Err
-		}
-		return "", errors.New("项目目录无法访问：" + reason.Error())
-	}
-	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
-		return "", usererror.Russian("Выберите папку проекта.")
-	}
-	if realHome, err := paths.Resolve(home); err == nil {
-		home = realHome
-	}
-	if executable, e := os.Executable(); e == nil {
-		if real, e := paths.Resolve(executable); e == nil && cage.StorageContains(abs, real) {
-			return "", usererror.Russian("Нельзя открыть общий доступ к каталогу, из которого запущено рабочее пространство. Установите Cage вне проекта, перезапустите службу управления и выберите проект снова.")
-		}
-	}
-	if mounts.UnderName(filepath.ToSlash(abs), nil) {
-		return "", usererror.Russian("Выберите корневой каталог проекта. Служебные каталоги Git и других систем контроля версий использовать нельзя.")
-	}
-	if paths.Equal(abs, home) || filepath.Dir(abs) == abs {
-		return "", usererror.Russian("Выберите конкретный проект. Домашний каталог, каталог конфигурации Cage и его родительские каталоги использовать нельзя.")
-	}
-	private, err := privateProjectDirectories(profile)
-	if err != nil {
-		return "", err
-	}
-	for _, dir := range private {
-		if cage.StoragePathsOverlap(abs, dir) {
-			return "", usererror.Russian("Каталоги конфигурации Cage, хранилища среды и резервных копий миграции, а также их родительские каталоги нельзя передать виртуальной машине.")
-		}
-	}
-	if err := validateHostProjectData(abs, profile); err != nil {
-		return "", err
-	}
-	return abs, nil
 }
 
 // probeLocation uses the same fail-closed transport as the VM. No host resolver,
@@ -361,7 +238,7 @@ func probeLocation(ctx context.Context, c cage.Config, options exitpolicy.Lookup
 // All exit modes need country evidence. Manual locale settings only control
 // whether the observed timezone/language is applied to the environment.
 var probeEnvironmentLocation = func(ctx context.Context, c cage.Config, p Preferences) (Location, error) {
-	return probeLocation(ctx, c, p.locationOptions())
+	return probeLocation(ctx, c, locationOptions(p))
 }
 
 func (l Location) exitLocation() cage.ExitLocation {

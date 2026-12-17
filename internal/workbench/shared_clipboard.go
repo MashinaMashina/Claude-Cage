@@ -7,22 +7,20 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/google/uuid"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/clipboardfiles"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/google/uuid"
 )
 
 const clipboardWireLimit = 30 << 20
@@ -571,119 +569,6 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]string{"files": s.registerClipboardFiles(result.Paths, source, desktopID)})
 }
 
-func writeClipboardArchive(output io.Writer, paths []string, options ...transfermeta.Options) error {
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	done := make(chan error, 1)
-	go func() {
-		err := clipboardfiles.Write(writer, paths)
-		_ = writer.CloseWithError(err)
-		done <- err
-	}()
-	err := transfermeta.SanitizeArchive(output, reader, options...)
-	_ = reader.CloseWithError(err)
-	return errors.Join(err, <-done)
-}
-
 func readClipboardArchive(input io.Reader) ([]string, error) {
 	return clipboardfiles.Read(input)
-}
-
-// A tar EOF only ends the archive, not the guest process. Drain the HTTP body
-// before checking the producer's completion trailer or publishing local paths.
-func receiveClipboardArchive(response *http.Response, cache clipboardfiles.CacheStore) (clipboardfiles.CachedSelection, error) {
-	selection, err := cache.Read(response.Body)
-	if err == nil {
-		_, err = io.Copy(io.Discard, response.Body)
-	}
-	if err == nil && response.Trailer.Get("X-Cage-Clipboard-Status") != "ok" {
-		err = usererror.Russian("Передача файла из буфера обмена прервана. Скопируйте файл снова.")
-	}
-	if err != nil {
-		if selection.ID != "" {
-			_ = cache.Release(selection.ID)
-		}
-		return clipboardfiles.CachedSelection{}, err
-	}
-	return selection, nil
-}
-
-// Native helpers stream bytes directly, keeping host paths out of the WebView.
-func ClipboardFilesForConnection(configPath, connectionID, operation string, args []string) (map[string]any, error) {
-	cache, err := clipboardfiles.UserCacheStore()
-	if err != nil {
-		return nil, err
-	}
-	if operation == "cache" && len(args) == 1 {
-		var request clipboardfiles.CacheRequest
-		if json.Unmarshal([]byte(args[0]), &request) != nil {
-			return nil, usererror.Russian("Недопустимый запрос к кешу буфера обмена.")
-		}
-		return cache.Control(request)
-	}
-	client, err := connectController(filepath.Dir(configPath))
-	if err != nil {
-		return nil, err
-	}
-	defer client.close()
-	entry, _ := url.Parse(client.launch.URL)
-	status, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
-	if err != nil || status != http.StatusOK {
-		return nil, usererror.Russian("Не удалось подключиться к сессии буфера обмена.")
-	}
-	if _, err = client.bindConnection(connectionID); err != nil {
-		return nil, err
-	}
-	client.client.Timeout = 30 * time.Minute
-	path := client.origin + "/api/clipboard/files"
-	var body io.Reader
-	method := "POST"
-	if (operation == "receive" || operation == "release") && len(args) == 1 && browserFileID.MatchString(args[0]) {
-		path += "/" + args[0]
-		method = "GET"
-		if operation == "release" {
-			method = http.MethodDelete
-			client.client.Timeout = 5 * time.Second
-		}
-	} else if operation == "send" {
-		var settings struct {
-			Allow bool `json:"transfer_allow_unclean"`
-		}
-		code, err := client.call("GET", "/api/settings", nil, &settings)
-		if err != nil || code != http.StatusOK {
-			return nil, usererror.Russian("Не удалось проверить настройки передачи метаданных файлов.")
-		}
-		reader, writer := io.Pipe()
-		defer reader.Close()
-		body = reader
-		go func() {
-			writer.CloseWithError(writeClipboardArchive(writer, args, transfermeta.Options{AllowUnclean: settings.Allow}))
-		}()
-	} else {
-		return nil, usererror.Russian("Недопустимая операция с файлом в буфере обмена.")
-	}
-	request, err := http.NewRequest(method, path, body)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Origin", client.origin)
-	request.Header.Set("Content-Type", "application/x-tar")
-	response, err := client.client.Do(request)
-	if err != nil {
-		return nil, usererror.Russian("Передача файла из буфера обмена прервана. Скопируйте файл снова.")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, usererror.Russian("Не удалось передать файл из буфера обмена. Скопируйте файл снова.")
-	}
-	if method == "GET" {
-		selection, err := receiveClipboardArchive(response, cache)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"paths": selection.Paths, "cache_id": selection.ID}, nil
-	}
-	var result map[string]any
-	err = json.NewDecoder(io.LimitReader(response.Body, 65537)).Decode(&result)
-	return result, err
 }
